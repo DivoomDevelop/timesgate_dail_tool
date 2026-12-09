@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TimesGate 表盘工具</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <header>
+    <section id="desktop-update-banner" class="desktop-update-banner" hidden>
+      <p id="desktop-update-status" role="status"></p>
+      <button id="desktop-update-apply" type="button" class="primary" hidden></button>
+      <button id="desktop-update-dismiss" type="button" hidden></button>
+    </section>
+    <div class="top-nav">
+      <strong>TimesGate Studio</strong>
+      <nav aria-label="工作区">
+        <button id="edit-view" type="button" aria-pressed="true">我的设计</button>
+        <button id="template-view" type="button" aria-pressed="false">模板表盘</button>
+        <button id="uploads-view" type="button" aria-pressed="false">已上传表盘</button>
+      </nav>
+    </div>
+    <div class="device-bar">
+      <label class="lan-device-control">LAN 设备
+        <select id="lan-device" disabled><option value="">选择 LAN 设备</option></select>
+      </label>
+      <button id="refresh-devices" type="button">刷新设备</button>
+      <button id="lan-diagnostics" type="button" class="primary">LAN 诊断</button>
+      <button id="create-on-device" type="button" class="primary" aria-haspopup="dialog" disabled>创建新表盘</button>
+      <button id="apply-device-config" type="button" class="primary" aria-haspopup="dialog" disabled>应用表盘配置</button>
+      <button id="review-toggle" type="button" class="primary" aria-haspopup="dialog" disabled>审核记录</button>
+      <button id="show-current-clock" type="button" class="primary" hidden>显示当前表盘</button>
+      <button id="font-library-toggle" type="button" aria-haspopup="dialog">更新字体</button>
+      <span class="space"></span>
+      <label class="locale-control">语言<select id="studio-language"></select></label>
+      <button id="desktop-update-check" type="button" hidden></button>
+      <button id="about-toggle" type="button" aria-haspopup="dialog">关于</button>
+    </div>
+  </header>
+  <main id="edit-page">
+    <aside aria-label="我的设计、屏幕与底图">
+      <section class="sidebar-card">
+        <h2>我的设计</h2>
+        <div class="section-actions">
+          <button id="new-project" class="primary">新建表盘</button>
+          <button id="import-project">导入</button>
+          <input id="import-project-file" type="file" accept=".json,.zip" hidden>
+        </div>
+        <div id="project-list" class="rows"></div>
+        <label class="field">当前表盘名称
+          <input id="project-name" maxlength="64">
+        </label>
+      </section>
+      <section class="sidebar-card">
+        <h2>当前屏幕</h2>
+        <div id="screen-list" class="rows"></div>
+      </section>
+      <section class="sidebar-card">
+        <h2 id="background-title">表盘底图</h2>
+        <button id="add-image" class="background-picker" type="button" aria-describedby="background-note">选择底图</button>
+        <p id="background-note" class="asset-note">底图为 128 × 128，GIF 动画最多 30 帧，每帧最大 20 KiB。</p>
+        <input id="image-file" type="file" accept=".jpg,.jpeg,.gif,image/*,.svg" hidden>
+        <div id="background-properties"></div>
+      </section>
+      <section class="sidebar-card">
+        <h2>整套预览图</h2>
+        <img id="app-preview-image" alt="当前表盘的 APP 预览图" hidden>
+        <p class="asset-note">自动生成 · 1450 × 266</p>
+      </section>
+      <section class="sidebar-card">
+        <h2 id="description-title">表盘描述</h2>
+        <div class="field">
+          <textarea id="description" aria-labelledby="description-title" maxlength="1000" rows="3"></textarea>
+        </div>
+      </section>
+    </aside>
+    <section class="workspace" aria-label="整套预览">
+      <h2>整套预览 <small>5 × 128 × 128</small></h2>
+      <div class="viewport"><div id="screen-preview"></div></div>
+      <div class="toolbar">
+        <select id="zoom" aria-label="缩放"><option value="fit">适应窗口</option><option value="1">100%</option><option value="2">200%</option></select>
+        <label><input id="grid" type="checkbox"> 像素网格</label>
+        <label>模拟时间 <input id="simulation" type="datetime-local" step="1" value="2026-12-04T08:36"></label>
+        <button id="preview-toggle" type="button" aria-pressed="false">预览</button>
+      </div>
+    </section>
+    <aside aria-label="显示元素与属性">
+      <section class="sidebar-card">
+        <div class="card-heading">
+          <h2>显示元素 (ItemList)</h2>
+          <span id="element-count"></span>
+        </div>
+        <div class="section-actions layer-actions">
+          <button id="add-layer" class="primary">新增</button>
+          <button id="duplicate-layer">复制</button>
+          <button id="delete-layer">删除</button>
+          <button id="raise-layer">上移</button>
+          <button id="lower-layer">下移</button>
+        </div>
+        <ol id="layer-list" class="element-list"></ol>
+      </section>
+      <section id="layer-properties" class="sidebar-card">
+        <h2>选中元素编辑</h2>
+        <div id="inspector"></div>
+      </section>
+    </aside>
+  </main>
+  <section id="template-page" class="library-page" aria-labelledby="template-heading" hidden>
+    <div class="library-heading">
+      <h1 id="template-heading">模板表盘</h1>
+      <span id="template-count"></span>
+      <button id="import-template" class="primary">导入模板</button>
+      <input id="import-template-file" type="file" accept=".json,.zip" multiple hidden>
+    </div>
+    <p id="template-status" role="status"></p>
+    <div id="template-list" class="catalog-grid"></div>
+  </section>
+  <section id="uploads-page" class="library-page" aria-labelledby="uploads-heading" hidden>
+    <div class="library-heading">
+      <h1 id="uploads-heading">已上传表盘</h1>
+      <button id="refresh-uploads">刷新</button>
+    </div>
+    <p id="uploads-status" role="status"></p>
+    <div id="uploads-list" class="uploads-list"></div>
+  </section>
+  <footer><span>TimesGate</span><span id="status" role="status"></span><span id="device-status" role="status"></span><span id="save-state" role="status"></span><span>Anyka</span></footer>
+  <dialog id="review" aria-labelledby="review-title">
+    <h2 id="review-title">审核记录</h2>
+    <p id="review-target"></p>
+    <p id="review-status" role="status"></p>
+    <div id="review-list" class="rows"></div>
+    <div class="actions">
+      <button type="button" id="review-refresh">刷新</button>
+      <button type="button" id="review-resubmit" class="primary" hidden>重新提交表盘</button>
+      <button type="button" data-close>关闭</button>
+    </div>
+  </dialog>
+  <dialog id="device-submission" class="submission-dialog" aria-labelledby="submission-title">
+    <form id="submission-form" novalidate>
+      <h2 id="submission-title"></h2>
+      <p id="submission-body"></p>
+      <label class="share-option">
+        <input id="submission-public" type="checkbox" aria-describedby="submission-note">
+        <span>分享给其他用户</span>
+      </label>
+      <p id="submission-note" class="asset-note" aria-live="polite"></p>
+      <div id="submission-preview-field" class="field" hidden>
+        <span>APP 预览图</span>
+        <img id="submission-preview-image" alt="当前表盘的 APP 预览图">
+      </div>
+      <label id="submission-message-field" class="field" hidden>更新说明（必填）
+        <textarea id="submission-message" rows="3" maxlength="500"></textarea>
+      </label>
+      <p id="submission-status" role="status" hidden></p>
+      <div class="actions">
+        <button type="button" id="submission-close" data-close>取消</button>
+        <button type="submit" id="submission-submit" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="about" aria-labelledby="about-title">
+    <h2 id="about-title">关于 TimesGate Studio</h2>
+    <p id="about-version"></p>
+    <div class="actions"><button type="button" data-close class="primary">关闭</button></div>
+  </dialog>
+  <dialog id="font-library">
+    <h2>TimesGate 字库</h2>
+    <p id="font-summary"></p>
+    <div class="font-library-layout">
+      <div>
+        <label class="field">查找字体<input id="font-search" placeholder="例如 234、点阵、整屏"></label>
+        <div id="font-list" class="rows" aria-label="字体列表"></div>
+      </div>
+      <section id="font-detail" aria-label="字体效果">
+        <h3 id="font-detail-title"></h3>
+        <p id="font-detail-description"></p>
+        <label class="field">自定义预览文字<input id="font-preview-text" maxlength="24"></label>
+        <canvas id="font-preview-canvas" width="270" height="100" aria-label="字形预览"></canvas>
+        <img id="font-animation-preview" alt="整屏字形动画预览" hidden>
+        <p id="font-preview-status" role="status"></p>
+        <p id="font-detail-characters"></p>
+      </section>
+    </div>
+    <div class="actions"><button data-close>关闭</button><button id="apply-font" class="primary">应用到当前元素</button></div>
+  </dialog>
+  <dialog id="design-name" aria-labelledby="design-name-title">
+    <form id="design-name-form">
+      <h2 id="design-name-title"></h2>
+      <label class="field">名称<input id="design-name-input" maxlength="64" required></label>
+      <div class="actions"><button type="button" data-close>取消</button><button class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="remove-design" aria-labelledby="remove-design-title">
+    <h2 id="remove-design-title">删除本地设计</h2>
+    <p id="remove-design-message"></p>
+    <div class="actions"><button type="button" data-close>取消</button><button id="confirm-remove-design">删除</button></div>
+  </dialog>
+</body>
+</html>
+

@@ -1,0 +1,55 @@
+{
+  "name": "timesgate-watchface-editor",
+  "productName": "TimesGate Watchface Editor",
+  "version": "0.1.0",
+  "description": "Divoom TimesGate Anyka five-screen watchface editor",
+  "author": "Divoom",
+  "private": true,
+  "type": "module",
+  "main": "desktop.cjs",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DivoomDevelop/timesgate_dail_tool.git"
+  },
+  "desktopUpdateRepository": "DivoomDevelop/timesgate_dail_tool",
+  "scripts": {
+    "desktop:start": "electron .",
+    "desktop:make:win": "electron-builder --win nsis --x64 --publish never -c.electronDist=node_modules/electron/dist",
+    "desktop:make:portable": "electron-builder --win portable --x64 --publish never -c.electronDist=node_modules/electron/dist",
+    "desktop:make:mac": "electron-builder --mac dmg --publish never",
+    "test": "node --test test-desktop-updates.cjs test-online-watchfaces.mjs"
+  },
+  "devDependencies": {
+    "electron": "41.3.0",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "com.divoom.timesgate.watchfaceeditor",
+    "asar": true,
+    "directories": { "output": "out-desktop" },
+    "files": ["desktop.cjs", "desktop-updates.cjs", "desktop-preload.cjs", "server.mjs", "index.html", "editor.js", "desktop-update-ui.mjs", "style.css", "timesgate-format.mjs", "element-usage.mjs", "studio-library.mjs", "studio-i18n.mjs", "studio-templates.json", "fonts/**/*", "package.json"],
+    "win": {
+      "target": "nsis",
+      "artifactName": "TimesGate-Watchface-Editor-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "TimesGate-Watchface-Editor-${version}-win-${arch}-portable.${ext}"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.graphics-design",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false,
+      "artifactName": "TimesGate-Watchface-Editor-${version}-mac-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
