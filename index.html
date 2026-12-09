@@ -74,6 +74,29 @@
         <div class="field">
           <textarea id="description" aria-labelledby="description-title" maxlength="1000" rows="3"></textarea>
         </div>
+        <label class="field">请求 URL（RequestUrlAddr）
+          <input id="request-url" type="text" placeholder="https://example.com/watchface.json 或 localrequest" maxlength="512" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">请求间隔（秒，RequestTime）
+          <input id="request-time" type="number" min="10" max="2147483647" step="1" placeholder="1800">
+        </label>
+        <details class="element-usage external-request-help">
+          <summary>外部请求使用说明</summary>
+          <p>添加「网络数据」中的应用项数据元素。设备定时请求 URL，按 DispData 顺序显示数据。</p>
+          <pre><code>{"AppName":"Status",
+ "DispData":[
+  {"AppTitle":"Temp","AppData":"23"}
+ ]}</code></pre>
+          <p>使用 localrequest 时，将下列 JSON 用 POST 发送到设备的 /divoom_api。一代使用 80 端口，如果设备配置了令牌，请同时填写 DeviceToken。二代和三代使用 9000 端口。请填写设备 ID 和当前五屏表盘 ID。回包的 QueuedScreens 表示已接收更新的屏幕数。</p>
+          <pre><code>{"Command":"Device/UpdatePCParaInfo",
+ "ReturnCode":0,
+ "DeviceId":123456789,
+ "ClockId":60001,
+ "AppName":"Status",
+ "DispData":[
+  {"AppTitle":"Temp","AppData":"23"}
+ ]}</code></pre>
+        </details>
       </section>
     </aside>
     <section class="workspace" aria-label="整套预览">
@@ -125,7 +148,7 @@
     <p id="uploads-status" role="status"></p>
     <div id="uploads-list" class="uploads-list"></div>
   </section>
-  <footer><span>TimesGate</span><span id="status" role="status"></span><span id="device-status" role="status"></span><span id="save-state" role="status"></span><span>Anyka</span></footer>
+  <footer><span>TimesGate</span><span id="status" role="status"></span><span id="device-status" role="status"></span><span id="save-state" role="status"></span></footer>
   <dialog id="review" aria-labelledby="review-title">
     <h2 id="review-title">审核记录</h2>
     <p id="review-target"></p>

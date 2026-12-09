@@ -5,7 +5,7 @@ import {
 } from "./timesgate-format.mjs";
 import {
   isStudioCover, normalizeStudioDesign, readStudioDesign, readStudioDesigns, readStudioTemplates,
-  saveStudioDesigns, saveStudioTemplates, studioCoverWidth, studioCoverHeight, studioDescription,
+  saveStudioDesigns, saveStudioTemplates, studioCoverWidth, studioCoverHeight, studioDescription, studioDesignVisibleOn, studioRequest,
 } from "./studio-library.mjs";
 import { studioLanguages, translateStudio } from "./studio-i18n.mjs";
 import { elementUsage, gifFrameIndexes } from "./element-usage.mjs";
@@ -127,6 +127,7 @@ const size = anykaScreenSize;
 const count = 5;
 const layerLimit = 4;
 const selectedDeviceKey = "timesgate-selected-device-v1";
+const openDesignKey = "timesgate-open-design";
 const uploadsKey = "timesgate-upload-history-v1";
 const color = "#76ffc6";
 const previews = [];
@@ -145,10 +146,11 @@ let designStoreAvailable = true;
 let designs = await readStudioDesigns().catch(() => {
   designStoreAvailable = false;
   return undefined;
-}) ?? stored("timesgate-designs-v1", []);
+}) ?? stored("timesgate-designs-v1", undefined) ?? [createProject(true)];
 const uploadHistory = stored(uploadsKey, {});
 let lanDevices = new Map();
 let device;
+let designDeviceId = String(stored(selectedDeviceKey, ""));
 let connecting = false;
 let refreshingDevices = false;
 let syncingDevice;
@@ -180,19 +182,32 @@ function createProject(sample = false) {
   return project;
 }
 
-if (!designs.length) designs.push(createProject(true));
-let project = designs.find((item) => item.id === stored("timesgate-open-design", "")) ?? designs[0];
+function visibleDesigns() {
+  return designs.filter(design => studioDesignVisibleOn(design, designDeviceId));
+}
+
+function designSelectionKey() {
+  return designDeviceId ? openDesignKey + "-" + designDeviceId : openDesignKey;
+}
+
+function preferredDesign(available) {
+  const storedId = stored(designSelectionKey(), stored(openDesignKey, ""));
+  return available.find(item => item.id === storedId) ?? available[0] ?? createProject();
+}
+
+let project = preferredDesign(visibleDesigns());
 let selected = project.screens[index].layers.length ? 0 : -1;
 
 async function save() {
   clearTimeout(saveTimer);
   const revision = ++saveRevision;
-  const currentId = project.id;
+  const currentId = designs.includes(project) ? project.id : null;
+  const selectionKey = designSelectionKey();
   try {
     if (!designStoreAvailable) throw new Error("无法读取设计库");
     await saveStudioDesigns(designs);
     if (revision === saveRevision) {
-      try { localStorage.setItem("timesgate-open-design", JSON.stringify(currentId)); }
+      try { if (currentId) localStorage.setItem(selectionKey, JSON.stringify(currentId)); }
       catch { /* The design library is already saved. */ }
       byId("save-state").textContent = t("已保存");
     }
@@ -227,6 +242,10 @@ wireDesktopUpdateUi({
 });
 
 function changed(structure = false) {
+  if (!designs.includes(project)) {
+    designs.push(project);
+    showProjectList();
+  }
   byId("save-state").textContent = t("正在保存");
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 220);
@@ -987,13 +1006,15 @@ async function loadLayerMedia(item, file) {
 byId("add-image").onclick = () => byId("image-file").click();
 byId("image-file").onchange = async (event) => {
   const [file] = event.target.files;
-  const screen = project.screens[index];
+  const design = project;
+  const wasSaved = designs.includes(design);
+  const screen = design.screens[index];
   const screenNumber = index + 1;
   event.target.value = "";
   if (!file) return;
   const operation = {};
   backgroundLoads.set(screen, operation);
-  const isCurrent = () => backgroundLoads.get(screen) === operation;
+  const isCurrent = () => backgroundLoads.get(screen) === operation && (!wasSaved || designs.includes(design));
   try {
     let image;
     let animation;
@@ -1012,7 +1033,12 @@ byId("image-file").onchange = async (event) => {
     if (animation) screen.animation = animation;
     else delete screen.animation;
     delete screen.preset;
-    changed(true);
+    if (design === project) changed(true);
+    else {
+      if (!designs.includes(design)) designs.push(design);
+      showProjectList();
+      void save();
+    }
     byId("status").textContent = animation
       ? t("屏 {n} 已导入 {frames} 帧动画", { n: screenNumber, frames: animation.frames.length })
       : t("屏 {n} 底图已转换为基线 JPEG", { n: screenNumber });
@@ -1026,6 +1052,9 @@ byId("image-file").onchange = async (event) => {
 function showDesignFields() {
   byId("project-name").value = project.name;
   byId("description").value = studioDescription(project);
+  byId("request-url").value = project.RequestUrlAddr ?? "";
+  byId("request-time").value = project.RequestTime ?? "";
+  byId("request-time").disabled = byId("request-url").value.trim() === "localrequest";
   appPreviewImage.hidden = true;
   appPreviewImage.removeAttribute("src");
   refreshAppPreview();
@@ -1074,6 +1103,16 @@ for (const [id, key] of [["project-name", "name"], ["description", "description"
   };
 }
 
+byId("request-url").oninput = (event) => {
+  project.RequestUrlAddr = event.target.value;
+  byId("request-time").disabled = event.target.value.trim() === "localrequest";
+  changed();
+};
+byId("request-time").oninput = (event) => {
+  project.RequestTime = event.target.value;
+  changed();
+};
+
 for (const id of ["zoom", "grid"]) byId(id).oninput = drawPreviews;
 byId("simulation").oninput = () => {
   drawPreviews();
@@ -1108,22 +1147,39 @@ for (const id of ["edit", "template", "uploads"]) byId(id + "-view").onclick = (
   if (id === "edit") void drawPreviews();
 };
 
-function openProject(target) {
+function displayProject(target) {
   project = target;
   index = 0;
   selected = project.screens[index].layers.length ? 0 : -1;
-  showView("edit");
   showDesignFields();
-  showProjectList();
-  save();
   showPanels();
   drawPreviews();
 }
 
+function openProject(target) {
+  if (!visibleDesigns().includes(target)) return;
+  displayProject(target);
+  showView("edit");
+  showProjectList();
+  void save();
+}
+
+function refreshDesignSelection(restore = false) {
+  const available = visibleDesigns();
+  if (restore || !available.includes(project)) displayProject(preferredDesign(available));
+  showProjectList(available);
+}
+
+function selectDesignDevice(id) {
+  if (designDeviceId === id) return;
+  designDeviceId = id;
+  refreshDesignSelection(true);
+}
+
 const pendingExports = new WeakSet();
 
-function showProjectList() {
-  byId("project-list").replaceChildren(...designs.map(design => {
+function showProjectList(available = visibleDesigns()) {
+  byId("project-list").replaceChildren(...available.map(design => {
     const card = element("div");
     card.className = "design-card";
     const open = button("", () => openProject(design), design === project);
@@ -1173,7 +1229,8 @@ function addDesign(design) {
 }
 
 function copyDesign(design, name) {
-  return { id: crypto.randomUUID(), name, screens: structuredClone(design.screens), description: studioDescription(design) };
+  return { id: crypto.randomUUID(), name, screens: structuredClone(design.screens), description: studioDescription(design),
+    ...studioRequest(design) };
 }
 
 const namingDialog = byId("design-name");
@@ -1212,13 +1269,13 @@ byId("new-project").onclick = () => promptDesignName("新建表盘", "", name =>
 let removableDesign;
 byId("confirm-remove-design").onclick = () => {
   const removed = removableDesign;
-  if (!designs.includes(removed)) return;
+  if (!visibleDesigns().includes(removed)) return;
   preserveUploadBindings(removed);
   designs = designs.filter(design => design !== removed);
-  if (!designs.length) designs.push(createProject());
   byId("remove-design").close();
-  if (project === removed) openProject(designs[0]);
-  else { showProjectList(); save(); }
+  refreshDesignSelection();
+  showDevice();
+  void save();
 };
 
 async function importDesign(file) {
@@ -1428,7 +1485,7 @@ function renderUploads(onlineById = new Map(), onDeviceById = null, current = de
     row.append(detail);
     const actions = element("div");
     actions.className = "section-actions";
-    const design = designs.find(item => item.id === record.projectId);
+    const design = designs.find(item => item.id === record.projectId && studioDesignVisibleOn(item, designDeviceId));
     if (design) actions.append(button("打开设计", () => openProject(design)));
     if (current?.supported && (record.online || record.onDevice || !onDeviceById)) {
       actions.append(button("在设备显示", () => selectClock(record.clockId, byId("uploads-status"))));
@@ -1510,7 +1567,7 @@ function refreshSubmissionOptions() {
 }
 
 async function openDeviceSubmission(mode) {
-  if (busy || !device?.supported || submissionDialog.open) return;
+  if (busy || !device?.supported || submissionDialog.open || !visibleDesigns().includes(project)) return;
   if (mode === "apply" && byId("apply-device-config").disabled) return;
   const creating = mode === "create";
   const target = { current: device, design: project, mode };
@@ -1608,6 +1665,7 @@ byId("submission-form").onsubmit = async event => {
       clockId: state.clockId, knownClockId: designClockId(current, design, true), expectedOnline: state.online,
       packet: await packetFor(snapshot), appPreview, name: snapshot.name, messageInfo, shareToOthers,
       description: studioDescription(snapshot),
+      ...studioRequest(snapshot),
       itemIds,
     };
     if (!await save()) throw new Error("保存失败，存储空间不足");
@@ -1754,7 +1812,7 @@ function showDevice() {
   deviceSelect.disabled = busy || connecting || refreshingDevices || !lanDevices.size;
   refreshDevicesButton.disabled = busy || connecting || refreshingDevices;
   const editing = view === "edit";
-  const available = editing && !busy && !connecting && !!device?.supported;
+  const available = editing && !busy && !connecting && !!device?.supported && designs.includes(project);
   const bound = designClockId(device, project);
   const visible = designClockId(device, project, true);
   byId("create-on-device").disabled = !available || !!bound;
@@ -1771,9 +1829,18 @@ async function syncDeviceDesigns(current) {
   deviceStatus.textContent = t("正在同步设备表盘…");
   deviceStatus.title = "";
   const args = { ip: current.ip, deviceId: current.deviceId };
-  const hasDesign = ({ clockId, projectId }) => designs.some(design =>
-    Number(design.deviceClocks?.[current.deviceId]) === clockId || (projectId && design.id === projectId));
   let imported = 0;
+  let bound = false;
+  const hasDesign = ({ clockId, projectId }) => {
+    const known = designs.find(design => Number(design.deviceClocks?.[current.deviceId]) === clockId ||
+      (projectId && design.id === projectId));
+    if (!known) return false;
+    if (Number(known.deviceClocks?.[current.deviceId]) !== clockId) {
+      (known.deviceClocks ??= {})[current.deviceId] = clockId;
+      bound = true;
+    }
+    return true;
+  };
   try {
     const result = await api("/api/device-designs", args);
     const failures = result.failed.map(clockId => "#" + clockId);
@@ -1794,10 +1861,13 @@ async function syncDeviceDesigns(current) {
         failures.push("#" + entry.clockId + " " + t(error.message));
       }
     }
-    if (imported) {
-      showProjectList();
+    if (imported || bound) {
+      if (device === current) {
+        refreshDesignSelection();
+        showDevice();
+      }
       if (!await save()) throw new Error("保存失败，存储空间不足");
-      if (view === "uploads") void refreshUploads();
+      if (device === current && view === "uploads") void refreshUploads();
     }
     if (device !== current) return;
     const message = [];
@@ -1826,6 +1896,7 @@ async function selectLanDevice(id) {
   device = undefined;
   deviceStatus.title = "";
   connecting = !!row;
+  selectDesignDevice(row ? id : "");
   refreshDeviceView();
   if (row) {
     deviceStatus.textContent = t("正在连接 {ip}", { ip: row.ip });
@@ -1835,6 +1906,7 @@ async function selectLanDevice(id) {
       device = current;
     } catch (error) {
       deviceSelect.value = "";
+      selectDesignDevice("");
       deviceStatus.textContent = t("连接设备失败") + " · " + row.ip;
       deviceStatus.title = t(error.message);
     }
@@ -1980,12 +2052,16 @@ async function watchfaceConfigHash(design, ids = submissionItemIds(design)) {
       item.media ? [animationFields(item.media), item.media.width ?? size, item.media.height ?? size] : null,
     ]),
   ]);
-  const data = new TextEncoder().encode(JSON.stringify([design.name.trim(), studioDescription(design), screens]));
+  const config = [design.name.trim(), studioDescription(design), screens];
+  const request = studioRequest(design);
+  if (request.RequestUrlAddr) config.push(request);
+  const data = new TextEncoder().encode(JSON.stringify(config));
   const hash = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function matchesDeviceConfig(design, source) {
+  if (!sameConfig(studioRequest(design), studioRequest(source))) return false;
   if ((typeof source.name === "string" && design.name.trim() !== source.name.trim()) ||
       ([source.description, source.descriptionZh, source.descriptionEn].some(value => typeof value === "string") &&
         studioDescription(design).trim() !== studioDescription(source).trim())) return false;
@@ -2136,6 +2212,7 @@ async function rememberDesignUpload(result, snapshot, selectedDevice, configHash
   }
   if (!design) return false;
   (design.deviceClocks ??= {})[selectedDevice.deviceId] = result.clockId;
+  refreshDesignSelection();
   if (!await save()) return false;
   rememberUpload({ ...result, deviceId: String(selectedDevice.deviceId), projectId: snapshot.id, name: snapshot.name,
     configHash: result.syncError ? undefined : configHash });
@@ -2156,10 +2233,10 @@ async function selectClock(clockId, message) {
   showDevice();
   message.textContent = t("正在准备表盘 #{id}，设备会下载缺失的资源…", { id: clockId });
   try {
-    const { jobId } = await api("/api/select", { ip, deviceId, clockId });
+    const { jobId, port } = await api("/api/select", { ip, deviceId, clockId });
     const deadline = Date.now() + 180000;
     while (true) {
-      const state = await api("/api/select-state", { ip, clockId, jobId });
+      const state = await api("/api/select-state", { ip, clockId, jobId, port });
       if (state.State === "ready") {
         message.textContent = t("已切换到 #{id}，下载配置 {configs} 项，素材 {images} 项。", {
           id: clockId, configs: state.DownloadedConfigs, images: state.DownloadedImages,

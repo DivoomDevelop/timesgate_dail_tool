@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handleDesktopApi } from "./server.mjs";
 import { packAnykaBackgroundAsset, readAnykaBackgroundAsset, selectableWatchfaceElementIds, watchfaceElementGroups, watchfaceElementIds, watchfaceImageElementIds } from "./timesgate-format.mjs";
-import { normalizeStudioDesign, readStudioDesign } from "./studio-library.mjs";
+import { normalizeStudioDesign, readStudioDesign, studioDesignVisibleOn } from "./studio-library.mjs";
 import { studioLanguages } from "./studio-i18n.mjs";
 import { elementImageRules, elementUsage, gifFrameIndexes } from "./element-usage.mjs";
 
@@ -31,6 +31,16 @@ cover.writeUIntLE(1449, 24, 3);
 cover.writeUIntLE(265, 27, 3);
 const appPreview = "data:image/webp;base64," + cover.toString("base64");
 
+test("only drafts and designs bound to the selected device are visible", () => {
+  const otherDevice = 310000001;
+  for (const selected of [deviceId, otherDevice, ""]) {
+    assert.equal(studioDesignVisibleOn({}, selected), true);
+    assert.equal(studioDesignVisibleOn({ deviceClocks: { [deviceId]: 0 } }, selected), true);
+    assert.equal(studioDesignVisibleOn({ deviceClocks: { [deviceId]: clockId } }, selected), selected === deviceId);
+  }
+  assert.equal(studioDesignVisibleOn({ deviceClocks: { [deviceId]: clockId, [otherDevice]: 42 } }, otherDevice), true);
+});
+
 test("the project editor accepts every catalog ID, including values above one byte", () => {
   for (const type of watchfaceElementIds) {
     const layer = { type, x: 16, y: 26, w: 96, h: 70, color: "#76ffc6" };
@@ -40,9 +50,11 @@ test("the project editor accepts every catalog ID, including values above one by
 });
 
 test("the hardware filter limits new layer choices without removing older project element types", () => {
-  assert.equal(selectableWatchfaceElementIds.size, 164);
+  assert.equal(selectableWatchfaceElementIds.size, 179);
   assert.ok([...selectableWatchfaceElementIds].every(id => watchfaceElementIds.has(id)));
-  assert.ok(selectableWatchfaceElementIds.has(3));
+  for (const id of [3, 16, 17, 35, 38, 40, 41, 42, 99, 100, 112, 113, 114, 115, 116, 117]) {
+    assert.ok(selectableWatchfaceElementIds.has(id));
+  }
   for (const id of [0, 20, 81, 93]) {
     assert.ok(watchfaceElementIds.has(id));
     assert.ok(!selectableWatchfaceElementIds.has(id));
@@ -84,7 +96,7 @@ test("the GIF transcoder keeps indexed image groups in order when reducing frame
   assert.deepEqual(gifFrameIndexes(32, 30, 182), [0, 1]);
 });
 
-test("a draft project ZIP preserves elements and image slots awaiting a file", async () => {
+test("a draft project ZIP preserves external requests and image slots awaiting a file", async () => {
   const layers = [1, 13, 273].map(type => ({ type, x: 16, y: 26, w: 96, h: 70, color: "#76ffc6" }));
   const screens = Array.from({ length: 5 }, () => ({ bg: "#101629", layers }));
   const png = Buffer.alloc(24);
@@ -94,12 +106,17 @@ test("a draft project ZIP preserves elements and image slots awaiting a file", a
   const response = await handleDesktopApi(new Request("timesgate://app/api/export", {
     method: "POST",
     headers: { "content-type": "application/json", origin: "timesgate://app" },
-    body: JSON.stringify({ project: { name: "Catalog test", screens, appPreview }, preview: png.toString("base64") }),
+    body: JSON.stringify({
+      project: { name: "Catalog test", screens, appPreview, RequestUrlAddr: "localrequest", RequestTime: 9 },
+      preview: png.toString("base64"),
+    }),
   }), "/api/export");
   assert.equal(response.status, 200);
   const restored = await readStudioDesign(new File([await response.arrayBuffer()], "Catalog test.zip"));
   assert.deepEqual(restored.screens, screens);
   assert.equal(restored.appPreview, appPreview);
+  assert.equal(restored.RequestUrlAddr, "localrequest");
+  assert.equal(restored.RequestTime, 1800);
 });
 
 async function call(route, data = {}) {
@@ -116,8 +133,10 @@ function mockDevice(t, {
   status = 3, cloudChildren = childIds, returnedClockId = clockId, returnedChildIds = childIds,
   reviewFails = false, listFails = false, wrongOwner = false, protocol = 4,
   newProject = false, uploadFails = false, discardReviewNote = false,
+  omitCloudMetadata = false,
 } = {}) {
   const attempts = { localWrites: 0, files: 0, cloudWrites: [], readReview: [], readLinks: 0 };
+  const uploadedFiles = new Map();
   const reviewList = [
     { IsUser: 1, ReviewDesc: "Updated screen layout", UpdateTime: 700 },
     { IsUser: 0, ReviewDesc: "Please adjust the cover", UpdateTime: 701 },
@@ -138,29 +157,42 @@ function mockDevice(t, {
         assert.equal(init.headers["x-timesgate-project"], projectId);
         attempts.localWrites++;
         attempts.lastLocalPacket = init.body;
+        attempts.lastLocalHeaders = init.headers;
         return Response.json({ ReturnCode: 0, ClockId: returnedClockId, UpdateTime: 701, ClockSubList: returnedChildIds });
       }
       return Response.json({
         ReturnCode: 0, Product: "TimesGate", Platform: "Anyka", WatchfaceProtocol: protocol, ScreenCount: 5, ScreenSize: 128,
-        LocalClockList: newProject ? [] : [{ ClockId: clockId, UpdateTime: 700, ClockSubList: childIds,
+        LocalClockList: newProject && !(omitCloudMetadata && attempts.localWrites) ? [] : [{ ClockId: clockId,
+          UpdateTime: attempts.localWrites && omitCloudMetadata ? 701 : 700, ClockSubList: childIds,
           ToolProjectId: wrongOwner ? "deadbeef-0000-0000-0000-000000000000" : projectId }],
       });
+    }
+    if (omitCloudMetadata && url.hostname === "f.divoom-gz.com") {
+      assert.ok(uploadedFiles.has(url.pathname));
+      return new Response(uploadedFiles.get(url.pathname));
     }
     assert.equal(url.origin, "https://appchina.divoom-gz.com");
     if (url.pathname === "/Upload/UploadUserDialFile") {
       assert.equal(url.searchParams.get("DeviceId"), String(deviceId));
       assert.ok(init.body.get("upFile").size > 0);
       if (uploadFails) return Response.json({ ReturnCode: 8, ReturnMessage: "asset server offline" });
-      return Response.json({ ReturnCode: 0, FileId: "group1/asset-" + ++attempts.files });
+      const fileId = "group1/asset-" + ++attempts.files;
+      if (omitCloudMetadata) uploadedFiles.set("/" + fileId, init.body.get("upFile"));
+      return Response.json({ ReturnCode: 0, FileId: fileId });
     }
     const body = JSON.parse(init.body);
     assert.equal(body.DeviceId, deviceId);
     if (url.pathname === "/Channel/GetDeviceClockInfo") {
+      const list = [...rows.values()];
+      const withoutMetadata = ({ GetRawDataUrl, RequestTime, Desc, UpdateTime, ...row }) => row;
       return listFails ? Response.json({ ReturnCode: 7, ReturnMessage: "status offline" })
-        : Response.json({ ReturnCode: 0, ClockList: [...rows.values()] });
+        : Response.json({ ReturnCode: 0, ClockList: omitCloudMetadata ? list.map(withoutMetadata) : list });
     }
     if (url.pathname === "/Device/GetClockInfo") {
       attempts.readLinks++;
+      if (omitCloudMetadata && childIds.includes(body.ClockId)) {
+        return Response.json({ ReturnCode: 0, ClockId: body.ClockId, ClockType: 1, ItemList: [], AppList: [] });
+      }
       return Response.json({ ReturnCode: 0, ClockId: clockId, ClockType: 0, ClockSubList: childIds });
     }
     if (url.pathname === "/Channel/GetUserClockReview") {
@@ -182,6 +214,54 @@ function mockDevice(t, {
 }
 
 const update = { packet, appPreview, expectedRevision: 700, expectedPublic: true, messageInfo: "  调整了五屏布局  " };
+
+test("the request address and interval travel with the five-screen upload and the private copy", async t => {
+  const attempts = mockDevice(t, { protocol: 8, newProject: true });
+  const fields = { RequestUrlAddr: "http://192.168.1.20/status.json?unit=1", RequestTime: 10 };
+  const result = await call("/api/submit-watchface", { clockId: 0, expectedOnline: null, packet, appPreview, ...fields });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.status, 0);
+  assert.equal(attempts.lastLocalHeaders["x-timesgate-request-url"], fields.RequestUrlAddr);
+  assert.equal(attempts.lastLocalHeaders["x-timesgate-request-time"], "10");
+  assert.equal(attempts.cloudWrites.length, 6);
+  for (const row of attempts.cloudWrites) {
+    assert.equal(row.GetRawDataUrl, fields.RequestUrlAddr);
+    assert.equal(row.RequestTime, 10);
+  }
+  const push = await call("/api/upload", { packet, RequestUrlAddr: "localrequest" });
+  assert.equal(push.status, 200);
+  assert.equal(attempts.lastLocalHeaders["x-timesgate-request-url"], "localrequest");
+  assert.equal((await call("/api/upload", { packet })).status, 200);
+  assert.equal(attempts.lastLocalHeaders["x-timesgate-request-url"], undefined);
+});
+
+test("a private copy downloads from the cloud when its record omits the revision and request settings", async t => {
+  mockDevice(t, { protocol: 8, newProject: true, omitCloudMetadata: true });
+  const fields = { RequestUrlAddr: "https://example.com/weather", RequestTime: 17 };
+  const saved = await call("/api/submit-watchface", { clockId: 0, expectedOnline: null, packet, appPreview,
+    name: "Cloud round trip", description: "五屏回读", ...fields });
+  assert.equal(saved.body.status, 0);
+  assert.equal(saved.body.onlineRevision, 0);
+  const downloaded = await call("/api/device-design");
+  assert.equal(downloaded.status, 200);
+  assert.equal(downloaded.body.name, "Cloud round trip");
+  assert.equal(downloaded.body.descriptionZh, "五屏回读");
+  assert.equal(downloaded.body.RequestUrlAddr, fields.RequestUrlAddr);
+  assert.equal(downloaded.body.RequestTime, fields.RequestTime);
+  assert.equal(downloaded.body.screens.length, 5);
+});
+
+test("an unsupported device and invalid external request settings receive no writes", async t => {
+  const attempts = mockDevice(t, { protocol: 7 });
+  for (const fields of [
+    { RequestUrlAddr: "localrequest" },
+    { RequestUrlAddr: "https://example.com/data", RequestTime: 9 },
+    { RequestUrlAddr: "https://user:secret@example.com/data" },
+  ]) {
+    assert.equal((await call("/api/upload", { packet, ...fields })).status, 400);
+  }
+  assert.equal(attempts.localWrites, 0);
+});
 
 for (const shareToOthers of [false, true]) {
   test("create synchronizes the parent as " + (shareToOthers ? "pending review" : "private"), async t => {
@@ -560,3 +640,62 @@ test("restores cloud and LAN-only five-screen designs while skipping orphaned ch
   assert.equal(inconsistent.status, 400);
   assert.match(inconsistent.body.error, /下载时已变化/);
 });
+
+for (const [platform, port] of [["ESP32-S3", "80"], ["Allwinner", "9000"]]) {
+  test(platform + " uses its firmware port for upload, selection and local readback", async t => {
+    const background = Buffer.from(packAnykaBackgroundAsset([jpeg, jpeg], 75));
+    const files = [];
+    let uploaded = false;
+    t.mock.method(globalThis, "fetch", async (input, init = {}) => {
+      const url = new URL(input);
+      assert.equal(url.hostname, ip);
+      const actualPort = url.port || "80";
+      if (actualPort !== port) {
+        assert.equal(url.pathname, "/timesgate_watchface");
+        assert.notEqual(init.method, "POST");
+        return new Response(null, { status: 404 });
+      }
+      if (url.pathname === "/timesgate_watchface" && init.method === "POST") {
+        assert.deepEqual(init.body, Buffer.from(packet, "base64"));
+        assert.equal(init.headers["x-timesgate-project"], projectId);
+        uploaded = true;
+        return Response.json({ ReturnCode: 0, ClockId: clockId, UpdateTime: 701, ClockSubList: childIds });
+      }
+      if (url.pathname === "/timesgate_watchface") {
+        return Response.json({
+          ReturnCode: 0, Product: "TimesGate", Platform: platform, WatchfaceProtocol: 7,
+          ScreenCount: 5, ScreenSize: 128, DeviceId: deviceId, DeviceType: "LCD",
+          LocalClockList: uploaded ? [{ ClockId: clockId, UpdateTime: 701,
+            ClockSubList: childIds, ToolProjectId: projectId }] : [],
+        });
+      }
+      if (url.pathname === "/timesgate_watchface_select") {
+        if (init.method === "POST") {
+          assert.equal(init.body.readUInt32BE(), clockId);
+          return Response.json({ ReturnCode: 0, JobId: 1 });
+        }
+        return Response.json({ ReturnCode: 0, JobId: 1, ClockId: clockId, State: "ready" });
+      }
+      assert.equal(url.pathname, "/timesgate_watchface_file");
+      const id = Number(url.searchParams.get("id"));
+      const slot = url.searchParams.get("slot");
+      if (slot !== null) {
+        files.push([id, Number(slot)]);
+        return new Response(background);
+      }
+      return Response.json(id === clockId
+        ? { ClockId: id, ClockType: 0, UpdateTime: 701, ToolProjectId: projectId, ClockSubList: childIds }
+        : { ClockId: id, ClockType: 1, UpdateTime: 701, ItemList: ["16,16,64,64,13,3,1,0,ffffff,000000,-1,"] });
+    });
+
+    assert.equal((await call("/api/upload", { packet })).status, 200);
+    const selection = await call("/api/select");
+    assert.deepEqual(selection.body, { jobId: 1, port: Number(port) });
+    assert.equal((await call("/api/select-state", selection.body)).body.State, "ready");
+    const result = await call("/api/device-design", { localOnly: true });
+    assert.equal(result.status, 200);
+    assert.deepEqual(files, childIds.flatMap(id => [[id, 0], [id, 1]]));
+    assert.deepEqual(result.body.screens.map(screen => [screen.animation.frames.length, screen.layers[0].media.frames.length]),
+      Array(5).fill([2, 2]));
+  });
+}

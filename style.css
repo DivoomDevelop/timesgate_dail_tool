@@ -194,6 +194,7 @@ button:disabled { opacity: .5; cursor: default; }
 .element-usage { margin: 6px 0 12px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
 .element-usage summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .element-usage p { margin: 6px 0 0; }
+.external-request-help pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .element-usage dl { margin: 6px 0 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 8px; }
 .element-usage dd { margin: 0; overflow-wrap: anywhere; }
 .element-frame-warning { margin: 4px 0 8px; color: #825110; font-size: 12px; }

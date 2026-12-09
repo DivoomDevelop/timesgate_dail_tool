@@ -6,7 +6,7 @@ import {
   lanWatchfaceElementIds, packAnykaBackgroundAsset, readAnykaBackgroundAsset, supportsWatchfaceFont,
   watchfaceElementIds, watchfaceImageElementIds,
 } from "./timesgate-format.mjs";
-import { isStudioCover, normalizeStudioDesign } from "./studio-library.mjs";
+import { isStudioCover, normalizeStudioDesign, studioCoverHeight, studioCoverWidth, studioRequest } from "./studio-library.mjs";
 const factoryFonts = new Map(JSON.parse(await readFile(new URL("./fonts/catalog.json", import.meta.url), "utf8"))
   .map(font => [font.id, font]));
 
@@ -14,6 +14,7 @@ const media = "application/vnd.divoom.timesgate-watchface";
 const selectMedia = "application/vnd.divoom.timesgate-clock-id";
 const sameLanDevicesUrl = "https://app.divoom-gz.com/Device/ReturnSameLANDevice";
 const timesGateHardware = new Set([400, 402, 403]);
+const timesGatePlatforms = new Set(["Anyka", "ESP32-S3", "Allwinner"]);
 const cloudOrigin = "https://appchina.divoom-gz.com";
 const fileOrigin = "https://f.divoom-gz.com";
 const shareUploadConfig = { DeviceType: 1 };
@@ -31,13 +32,16 @@ function isPrivateIp(ip) {
     (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
 }
 
-async function deviceRequest(ip, path, init) {
+async function deviceRequest(ip, path, init, port = 9000, timeout = 15000) {
   if (!isPrivateIp(ip)) throw new Error("请输入设备的局域网 IPv4 地址");
-  const response = await fetch("http://" + ip + ":9000" + path, {
+  const response = await fetch("http://" + ip + ":" + port + path, {
     ...init,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(timeout),
     redirect: "error",
   });
+  if (!response.ok && !response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("设备返回 HTTP " + response.status);
+  }
   const result = await response.json();
   if (!response.ok || result.ReturnCode !== 0) {
     throw new Error(result.ReturnMessage || "设备返回错误");
@@ -68,26 +72,34 @@ async function listLanDevices() {
 }
 
 async function probe(ip) {
-  const id = await deviceRequest(ip, "/divoom_api", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ Command: "Channel/GetClockInfo" }),
-  });
-  if (id.Command !== "Channel/GetClockInfo" || !id.DeviceId) {
-    throw new Error("设备未返回有效的表盘信息");
+  let port = 9000;
+  let capability = await deviceRequest(ip, "/timesgate_watchface", undefined, port, 2500).catch(() => null);
+  if (!capability) {
+    const esp = await deviceRequest(ip, "/timesgate_watchface", undefined, 80, 2500).catch(() => null);
+    if (esp?.Product === "TimesGate" && esp.Platform === "ESP32-S3") {
+      capability = esp;
+      port = 80;
+    }
   }
-  let capability;
-  try {
-    capability = await deviceRequest(ip, "/timesgate_watchface");
-  } catch {
-    return { ip, deviceId: id.DeviceId, deviceType: id.DeviceType || "LCD", supported: false };
+  const platform = capability?.Platform;
+  const supported = capability?.Product === "TimesGate" && timesGatePlatforms.has(platform) &&
+    capability.WatchfaceProtocol >= 2 && capability.ScreenCount === 5 && capability.ScreenSize === 128;
+  let id = capability;
+  if (!supported || !Number.isSafeInteger(Number(id.DeviceId)) || Number(id.DeviceId) <= 0) {
+    id = await deviceRequest(ip, "/divoom_api", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ Command: "Channel/GetClockInfo" }),
+    }, port);
+    if (id.Command !== "Channel/GetClockInfo" || !id.DeviceId) {
+      throw new Error("设备未返回有效的表盘信息");
+    }
   }
   return {
-    ip, deviceId: id.DeviceId, deviceType: id.DeviceType || "LCD",
-    protocol: Number(capability.WatchfaceProtocol) || 0,
-    localClockList: Array.isArray(capability.LocalClockList) ? capability.LocalClockList : null,
-    supported: capability.Product === "TimesGate" && capability.Platform === "Anyka" &&
-      capability.WatchfaceProtocol >= 2 && capability.ScreenCount === 5 && capability.ScreenSize === 128,
+    ip, port, platform, deviceId: Number(id.DeviceId), deviceType: id.DeviceType || "LCD",
+    protocol: Number(capability?.WatchfaceProtocol) || 0,
+    localClockList: Array.isArray(capability?.LocalClockList) ? capability.LocalClockList : null,
+    supported,
   };
 }
 
@@ -201,7 +213,9 @@ async function readClockAsset(ref, maxBytes) {
   if (!url) throw new Error("表盘素材地址无效");
   const response = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: "error" });
   if (!response.ok) throw new Error("无法下载表盘素材");
-  return readBody(response, maxBytes);
+  const bytes = await readBody(response, maxBytes);
+  traceWatchfaceAsset("download", url, bytes);
+  return bytes;
 }
 
 async function restoreClockLayer(raw, readItemAsset) {
@@ -255,19 +269,39 @@ async function downloadCloudDesign(device, clockId, local) {
     typeof value === "string" && value.trim());
   const metadata = { name, descriptionZh: row.Desc, descriptionEn: row.DescEn };
   const localChildren = local && listedClockSubIds(local);
-  if ((localChildren && !sameClockSubIds(localChildren, childIds)) ||
-      (local && clockRevision(local) > Math.max(clockRevision(parent), clockRevision(row)))) {
+  if (localChildren && !sameClockSubIds(localChildren, childIds)) {
+    traceWatchfaceFallback(clockId, "local and cloud child IDs differ");
     return { ...metadata, ...await downloadLanDesign(device, local) };
   }
-  const screens = await Promise.all(childIds.map(async (childId, slot) => {
-    const child = await readCloudClock(device, childId, slot);
-    const imageRef = rows.get(childId)?.DeviceImageId || child.DeviceImageUrl;
-    const asset = imageRef ? await readClockAsset(imageRef, anykaBackgroundAssetLimit) : null;
-    return restoreClockScreen(child, asset, (_id, ref) => readClockAsset(ref, anykaBackgroundAssetLimit));
-  }));
   const coverRef = row.AppImageUrl || row.PreviewImageUrl;
   const cover = coverRef ? await readClockAsset(coverRef, limit) : null;
-  return { ...metadata, screens,
+  const coverInfo = cover && readCoverInfo(cover, clockId, childIds);
+  metadata.descriptionZh ??= coverInfo?.description;
+  const cloudRevision = Math.max(clockRevision(parent), clockRevision(row), coverInfo?.revision ?? 0);
+  if (local && clockRevision(local) > cloudRevision) {
+    traceWatchfaceFallback(clockId, `local revision ${clockRevision(local)} exceeds cloud revision ${cloudRevision}`);
+    return { ...metadata, ...await downloadLanDesign(device, local) };
+  }
+  const children = await Promise.all(childIds.map(async (childId, slot) => {
+    const child = await readCloudClock(device, childId, slot);
+    const listed = rows.get(childId);
+    const imageRef = listed?.DeviceImageId || child.DeviceImageUrl;
+    const asset = imageRef ? await readClockAsset(imageRef, anykaBackgroundAssetLimit) : null;
+    const screen = await restoreClockScreen(child, asset, (_id, ref) => readClockAsset(ref, anykaBackgroundAssetLimit));
+    if (listed?.ItemList?.length === screen.layers.length) {
+      for (const [index, layer] of screen.layers.entries()) {
+        const itemId = listed.ItemList[index]?.item_id;
+        if (typeof itemId === "string" && itemId.trim()) layer.itemId = itemId.trim().slice(0, 64);
+      }
+    }
+    return { child, screen };
+  }));
+  const request = [parent, ...children.map(entry => entry.child)].map(config => {
+    const app = config.AppList?.find(item => Number(item.DivoomAppType) === 33);
+    return app?.UrlInfo ? studioRequest({ RequestUrlAddr: app.UrlInfo, RequestTime: app.UpdateTime }) : undefined;
+  }).find(Boolean) ?? studioRequest({ RequestUrlAddr: row.GetRawDataUrl || coverInfo?.RequestUrlAddr,
+    RequestTime: row.GetRawDataUrl ? row.RequestTime : coverInfo?.RequestTime });
+  return { ...metadata, ...request, screens: children.map(entry => entry.screen),
     appPreview: cover && isStudioCover(cover) ? "data:image/webp;base64," + cover.toString("base64") : undefined };
 }
 
@@ -275,14 +309,17 @@ async function downloadLanDesign(device, local) {
   const clockId = Number(local.ClockId);
   const revision = clockRevision(local);
   async function getFile(path, maxBytes) {
-    const response = await fetch("http://" + device.ip + ":9000" + path, {
+    const response = await fetch("http://" + device.ip + ":" + device.port + path, {
       cache: "no-store", signal: AbortSignal.timeout(8000), redirect: "error",
     });
     if (!response.ok) throw new Error("无法读取设备上的表盘文件");
     return readBody(response, maxBytes);
   }
+  const legacyPaths = device.platform === "Anyka";
+  const fileRoute = "/timesgate_watchface_file?id=";
   async function getConfig(id) {
-    const config = JSON.parse((await getFile("/mnt/write/timesgate_watchface/" + id + ".cfg", 32768)).toString("utf8"));
+    const path = legacyPaths ? "/mnt/write/timesgate_watchface/" + id + ".cfg" : fileRoute + id;
+    const config = JSON.parse((await getFile(path, 32768)).toString("utf8"));
     if (Number(config.ClockId) !== id || !revision || clockRevision(config) !== revision) {
       throw new Error("设备表盘在下载时已变化，请刷新设备重试");
     }
@@ -294,21 +331,24 @@ async function downloadLanDesign(device, local) {
       (local.ClockSubList && !sameClockSubIds(childIds, local.ClockSubList))) {
     throw new Error("设备返回的五屏关联无效");
   }
-  const screens = await Promise.all(childIds.map(async id => {
-    // Anyka's dial image ID = clock ID × five screens × five independent dial slots.
-    const [child, asset] = await Promise.all([getConfig(id),
-      getFile("/mnt/write/divoom/31/" + (id * 25) + ".bin", anykaBackgroundAssetLimit)]);
-    return restoreClockScreen(child, asset, (marker, ref) => {
+  const screens = [];
+  for (const id of childIds) {
+    const backgroundPath = legacyPaths ? "/mnt/write/divoom/31/" + (id * 25) + ".bin"
+      : fileRoute + id + "&slot=0";
+    const child = await getConfig(id);
+    const asset = await getFile(backgroundPath, anykaBackgroundAssetLimit);
+    screens.push(await restoreClockScreen(child, asset, (marker, ref) => {
       if (ref || !Number.isInteger(marker) || marker > -1 || marker < -4) throw new Error("设备图像元素 ID 无效");
-      const imageId = (id * 128 + 124 - marker - 1) * 25;
-      return getFile("/mnt/write/divoom/45/" + imageId + ".bin", anykaBackgroundAssetLimit);
-    });
-  }));
+      const path = legacyPaths ? "/mnt/write/divoom/45/" + ((id * 128 + 124 - marker - 1) * 25) + ".bin"
+        : fileRoute + id + "&slot=" + -marker;
+      return getFile(path, anykaBackgroundAssetLimit);
+    }));
+  }
   const confirmed = await getConfig(clockId);
   if (confirmed.ToolProjectId !== parent.ToolProjectId || !sameClockSubIds(childIds, listedClockSubIds(confirmed))) {
     throw new Error("设备表盘在下载时已变化，请刷新设备重试");
   }
-  return { screens };
+  return { screens, ...studioRequest(parent) };
 }
 
 async function downloadDeviceDesign(device, clockId, localOnly) {
@@ -318,6 +358,7 @@ async function downloadDeviceDesign(device, clockId, localOnly) {
   try { return await downloadCloudDesign(device, clockId, local); }
   catch (error) {
     if (!local) throw error;
+    traceWatchfaceFallback(clockId, error.message);
     return downloadLanDesign(device, local);
   }
 }
@@ -422,15 +463,15 @@ async function readReview(device, clockId) {
   };
 }
 
-async function beginSelection(ip, clockId) {
+async function beginSelection(device, clockId) {
   if (!Number.isInteger(clockId) || clockId < 1 || clockId > 2147483647) {
     throw new Error("请输入有效的主表盘 ID");
   }
   const body = Buffer.alloc(4);
   body.writeUInt32BE(clockId);
-  return deviceRequest(ip, "/timesgate_watchface_select", {
+  return deviceRequest(device.ip, "/timesgate_watchface_select", {
     method: "POST", headers: { "content-type": selectMedia }, body,
-  });
+  }, device.port);
 }
 
 async function readBody(request, maxBytes = limit) {
@@ -560,6 +601,61 @@ function readCover(dataUrl) {
   return bytes;
 }
 
+// Some cloud responses omit fields from Upload_device_clock_info. Keep the
+// editor's copy in a WebP application chunk so it travels with the preview.
+const coverInfoTag = "TGMD";
+function coverChunks(cover) {
+  if (!isStudioCover(cover)) return null;
+  const chunks = [];
+  for (let offset = 12; offset < cover.length;) {
+    if (offset + 8 > cover.length) return null;
+    const size = cover.readUInt32LE(offset + 4);
+    const next = offset + 8 + size + (size & 1);
+    if (next > cover.length) return null;
+    chunks.push({ tag: cover.toString("ascii", offset, offset + 4),
+      bytes: cover.subarray(offset, next), payload: cover.subarray(offset + 8, offset + 8 + size) });
+    offset = next;
+  }
+  return chunks;
+}
+
+function writeCoverInfo(cover, info) {
+  const chunks = coverChunks(cover);
+  if (!chunks) throw new Error("整套预览图 WebP 数据不完整");
+  const parts = chunks.filter(chunk => chunk.tag !== coverInfoTag).map(chunk => chunk.bytes);
+  if (chunks[0].tag !== "VP8X") {
+    const extended = Buffer.alloc(18);
+    extended.write("VP8X");
+    extended.writeUInt32LE(10, 4);
+    // VP8L stores whether the image uses alpha in bit 28 of its header.
+    if (chunks[0].tag === "VP8L" && (cover.readUInt32LE(21) & (1 << 28))) extended[8] = 0x10;
+    extended.writeUIntLE(studioCoverWidth - 1, 12, 3);
+    extended.writeUIntLE(studioCoverHeight - 1, 15, 3);
+    parts.unshift(extended);
+  }
+  const payload = Buffer.from(JSON.stringify(info));
+  const chunk = Buffer.alloc(8 + payload.length + (payload.length & 1));
+  chunk.write(coverInfoTag);
+  chunk.writeUInt32LE(payload.length, 4);
+  payload.copy(chunk, 8);
+  const result = Buffer.concat([cover.subarray(0, 12), ...parts, chunk]);
+  result.writeUInt32LE(result.length - 8, 4);
+  return result;
+}
+
+function readCoverInfo(cover, clockId, childIds) {
+  const payload = coverChunks(cover)?.find(chunk => chunk.tag === coverInfoTag)?.payload;
+  if (!payload || payload.length > 8192) return null;
+  try {
+    const info = JSON.parse(payload.toString("utf8"));
+    if (info?.clockId !== clockId || !sameClockSubIds(childIds, info.childIds) || !clockRevision({ UpdateTime: info.revision })) return null;
+    return { revision: Number(info.revision), description: typeof info.description === "string" ? info.description.slice(0, 1000) : undefined,
+      ...studioRequest(info) };
+  } catch {
+    return null;
+  }
+}
+
 function shareLayer(raw, index) {
   const [x, y, w, h, disp, align, sep, font, color, background, imageId, imageAddr] = raw.split(",");
   return {
@@ -570,12 +666,26 @@ function shareLayer(raw, index) {
   };
 }
 
+function traceWatchfaceAsset(action, url, bytes, name) {
+  if (process.env.TIMESGATE_WATCHFACE_TRACE !== "1") return;
+  console.info("[TimesGate watchface]", JSON.stringify({ action, name, url, bytes: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex") }));
+}
+
+function traceWatchfaceFallback(clockId, reason) {
+  if (process.env.TIMESGATE_WATCHFACE_TRACE !== "1") return;
+  console.info("[TimesGate watchface]", JSON.stringify({ action: "lan-fallback", clockId, reason }));
+}
+
 async function uploadShareFile(device, name, bytes, previousId) {
   const previousUrl = cloudMediaUrl(previousId);
   if (previousUrl) {
     try {
       const previous = await fetch(previousUrl, { signal: AbortSignal.timeout(10000), redirect: "error" });
-      if (previous.ok && bytes.equals(Buffer.from(await previous.arrayBuffer()))) return previousId;
+      if (previous.ok && bytes.equals(Buffer.from(await previous.arrayBuffer()))) {
+        traceWatchfaceAsset("reuse", previousUrl, bytes, name);
+        return previousId;
+      }
     } catch {
       // Upload the current bytes when the existing file cannot be verified.
     }
@@ -591,6 +701,7 @@ async function uploadShareFile(device, name, bytes, previousId) {
   if (!response.ok || Number(result.ReturnCode) !== 0 || !result.FileId) {
     throw new Error(result.ReturnMessage || "服务器未确认素材上传");
   }
+  traceWatchfaceAsset("upload", cloudMediaUrl(result.FileId), bytes, name);
   return result.FileId;
 }
 
@@ -606,6 +717,7 @@ export async function publishPrivateWatchface(device, binding, screens, cover, n
 
 async function publishWatchface(device, binding, screens, cover, name, description, existing, update) {
   const { clockId, revision } = binding;
+  const requestFields = { GetRawDataUrl: binding.RequestUrlAddr ?? "", RequestTime: binding.RequestTime ?? 0 };
   const childIds = clockSubIds(clockId, binding.clockSubIds);
   if (!childIds) throw new Error("设备未返回五个有效子表盘 ID");
   const parentStatus = update?.status > 0 ? 2 : 0;
@@ -614,8 +726,10 @@ async function publishWatchface(device, binding, screens, cover, name, descripti
   const readMatchingNotes = async () => (await fetchReviewHistory(device, clockId))
     .filter(row => row.actor === 1 && row.description === reviewDesc);
   const previousNotes = parentStatus && reviewDesc ? await readMatchingNotes() : null;
+  const cloudCover = writeCoverInfo(cover, { clockId, childIds, revision, description,
+    RequestUrlAddr: binding.RequestUrlAddr, RequestTime: binding.RequestTime });
   const [coverId, ...imageIds] = await Promise.all([
-    uploadShareFile(device, "cover.webp", cover, existing.get(clockId)?.PreviewImageUrl),
+    uploadShareFile(device, "cover.webp", cloudCover, existing.get(clockId)?.PreviewImageUrl),
     ...screens.map(({ jpeg, animation }, slot) => uploadShareFile(
       device, "screen-" + (slot + 1) + ".bin", animation?.asset ?? Buffer.from(packAnykaBackgroundAsset([jpeg])),
       existing.get(childIds[slot])?.DeviceImageId,
@@ -623,7 +737,7 @@ async function publishWatchface(device, binding, screens, cover, name, descripti
   ]);
   const common = {
     ...shareUploadConfig, AppId: 0, Status: 0, ReviewDesc: "", Classify: 0,
-    GetRawDataUrl: "", RequestTime: 0, Desc: description,
+    ...requestFields, Desc: description,
   };
   const upload = (row) => cloudRequest("Channel/Upload_device_clock_info", device, { ...common, ...row });
   for (const [slot, id] of childIds.entries()) {
@@ -678,10 +792,16 @@ function sameClockSubIds(expected, actual) {
     expected.every((id, slot) => id === Number(actual[slot]));
 }
 
-async function saveDeviceWatchface(device, projectId, data) {
+async function saveDeviceWatchface(device, projectId, data, request) {
+  const headers = { "content-type": media, "x-timesgate-project": projectId };
+  if (request.RequestUrlAddr) {
+    if (device.protocol < 8) throw new Error("所选设备的固件未支持表盘外部请求");
+    headers["x-timesgate-request-url"] = request.RequestUrlAddr;
+    headers["x-timesgate-request-time"] = String(request.RequestTime);
+  }
   const result = await deviceRequest(device.ip, "/timesgate_watchface", {
-    method: "POST", headers: { "content-type": media, "x-timesgate-project": projectId }, body: data,
-  });
+    method: "POST", headers, body: data,
+  }, device.port, 90000);
   if (!Number.isInteger(result.ClockId) || result.ClockId <= 0 ||
       !Number.isInteger(result.UpdateTime) || result.UpdateTime <= 0) {
     throw new Error("设备未确认提交结果");
@@ -689,18 +809,19 @@ async function saveDeviceWatchface(device, projectId, data) {
   return {
     clockId: result.ClockId, revision: result.UpdateTime,
     clockSubIds: clockSubIds(result.ClockId, result.ClockSubList),
+    ...request,
   };
 }
 
-async function saveShareBinding(device, projectId, data) {
+async function saveShareBinding(device, projectId, data, request) {
   const key = String(device.deviceId);
-  const packetHash = createHash("sha256").update(data).digest("hex");
+  const packetHash = createHash("sha256").update(data).update(JSON.stringify(request)).digest("hex");
   const previous = shareAttempts.get(key);
   const saved = findProjectBinding(device, projectId);
   const reuse = previous?.projectId === projectId && previous.packetHash === packetHash &&
     Number(saved?.ClockId) === previous.binding.clockId && Number(saved?.UpdateTime) === previous.binding.revision &&
     previous.binding.clockSubIds && sameClockSubIds(previous.binding.clockSubIds, saved.ClockSubList);
-  const binding = reuse ? previous.binding : await saveDeviceWatchface(device, projectId, data);
+  const binding = reuse ? previous.binding : await saveDeviceWatchface(device, projectId, data, request);
   shareAttempts.set(key, { projectId, packetHash, binding });
   return binding;
 }
@@ -715,7 +836,7 @@ async function updateOnlineWatchface(device, input, data, screens, cover, name, 
   if (online.revision !== input.expectedRevision || (online.status > 0) !== input.expectedPublic) {
     throw new Error("线上版本已变化，请刷新后重新提交");
   }
-  const binding = await saveShareBinding(device, input.projectId, data);
+  const binding = await saveShareBinding(device, input.projectId, data, studioRequest(input));
   if (binding.clockId !== online.clockId || !sameClockSubIds(online.childIds, binding.clockSubIds)) {
     throw new Error("设备返回了不同的表盘 ID，线上版本未更新");
   }
@@ -736,8 +857,9 @@ async function submitWatchface(device, input, data, screens) {
   if (state.online && (!messageInfo || messageInfo.length > 500)) throw new Error("请填写 1 至 500 字的更新说明");
   const cover = state.existing ? readCover(input.appPreview) : null;
   if (state.existing && !cover) throw new Error("无法生成横版预览图");
-  const binding = state.supportsShare ? await saveShareBinding(device, input.projectId, data)
-    : await saveDeviceWatchface(device, input.projectId, data);
+  const request = studioRequest(input);
+  const binding = state.supportsShare ? await saveShareBinding(device, input.projectId, data, request)
+    : await saveDeviceWatchface(device, input.projectId, data, request);
   if (state.clockId && binding.clockId !== state.clockId) throw new Error("设备返回了不同的表盘 ID，线上版本未更新");
   if (!state.supportsShare) return binding;
   try {
@@ -760,6 +882,7 @@ function exportPackage(input) {
   if (!input.project || !Array.isArray(input.project.screens) || input.project.screens.length !== 5) {
     throw new Error("需要一个包含五个子屏位的工程");
   }
+  const request = studioRequest(input.project);
   const projectOnly = input.packet === undefined;
   if (projectOnly && !normalizeStudioDesign(input.project).screens.some(screen =>
     screen.layers.some(item => watchfaceImageElementIds.has(item.type) && !item.media))) {
@@ -778,6 +901,7 @@ function exportPackage(input) {
     schema: screens?.some(screen => screen.animation) ? 2 : 1,
     product: "TimesGate", target: projectOnly ? "TimesGate Studio" : "Anyka", width: 128, height: 128,
     name: String(input.project.name ?? "").slice(0, 64), project: "project.json", preview: "preview.png",
+    ...request,
   };
   if (screens) Object.assign(manifest, {
     clockType: 0,
@@ -788,7 +912,7 @@ function exportPackage(input) {
       const bytes = animation?.asset ?? jpeg;
       files.set(file, bytes);
       return {
-        slot: index, clockType: 1, deviceType: 2, appNum: 0, image: file, itemList: items.map((item, layer) => {
+        slot: index, clockType: 1, deviceType: 2, appNum: request.RequestUrlAddr ? 1 : 0, image: file, itemList: items.map((item, layer) => {
           const asset = itemAssets?.get(layer);
           if (!asset) return item;
           const file = "assets/screen-" + (index + 1) + "-item-" + (layer + 1) + ".bin";
@@ -796,7 +920,8 @@ function exportPackage(input) {
           return item + file;
         }),
         ...(animation && { frameCount: animation.frames, frameDelayMs: animation.delay }),
-        uploadConfig: { ...shareUploadConfig, DialType: 1 },
+        uploadConfig: { ...shareUploadConfig, DialType: 1,
+          ...(request.RequestUrlAddr && { GetRawDataUrl: request.RequestUrlAddr, RequestTime: request.RequestTime }) },
         sha256: createHash("sha256").update(bytes).digest("hex"),
       };
     }),
@@ -836,7 +961,8 @@ export async function handleDesktopApi(request, route) {
       return new Response(file, { headers: { "content-type": "application/zip", "content-length": String(file.length) } });
     }
     if (route === "/api/select-state") {
-      const state = await deviceRequest(input.ip, "/timesgate_watchface_select");
+      const port = input.port === 80 ? 80 : 9000;
+      const state = await deviceRequest(input.ip, "/timesgate_watchface_select", undefined, port);
       if (state.JobId !== input.jobId || state.ClockId !== input.clockId) {
         throw new Error("设备已收到其他切换请求");
       }
@@ -862,7 +988,7 @@ export async function handleDesktopApi(request, route) {
     }
     if (!device.supported) throw new Error("设备需要支持 TimesGate 五屏上传的固件");
     if (route === "/api/select") {
-      return Response.json({ jobId: (await beginSelection(input.ip, input.clockId)).JobId });
+      return Response.json({ jobId: (await beginSelection(device, input.clockId)).JobId, port: device.port });
     }
     if (typeof input.projectId !== "string" || !uuid.test(input.projectId)) {
       throw new Error("工程 ID 无效");
@@ -883,7 +1009,7 @@ export async function handleDesktopApi(request, route) {
     deviceWrites.add(key);
     try {
       if (route === "/api/upload") {
-        return Response.json(await saveDeviceWatchface(device, input.projectId, data));
+        return Response.json(await saveDeviceWatchface(device, input.projectId, data, studioRequest(input)));
       }
       if (route === "/api/submit-watchface") {
         return Response.json(await submitWatchface(device, input, data, screens));
@@ -898,7 +1024,7 @@ export async function handleDesktopApi(request, route) {
       if (route === "/api/update-online") {
         return Response.json(await updateOnlineWatchface(device, input, data, screens, cover, name, description));
       }
-      const binding = await saveShareBinding(device, input.projectId, data);
+      const binding = await saveShareBinding(device, input.projectId, data, studioRequest(input));
       return Response.json(await publishPrivateWatchface(device, binding, screens, cover, name, description));
     } finally {
       deviceWrites.delete(key);

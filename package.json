@@ -1,8 +1,8 @@
 {
   "name": "timesgate-watchface-editor",
   "productName": "TimesGate Watchface Editor",
-  "version": "0.1.0",
-  "description": "Divoom TimesGate Anyka five-screen watchface editor",
+  "version": "0.1.2",
+  "description": "Divoom TimesGate five-screen watchface editor",
   "author": "Divoom",
   "private": true,
   "type": "module",

@@ -143,6 +143,28 @@ export function studioDescription(source) {
   return legacy?.trim() ?? "";
 }
 
+export function studioRequest(source) {
+  const raw = typeof source?.RequestUrlAddr === "string" ? source.RequestUrlAddr.trim() : "";
+  if (!raw) return {};
+  let url = raw;
+  if (raw !== "localrequest") {
+    const parsed = URL.canParse(raw) ? new URL(raw) : null;
+    if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.hash) {
+      throw new Error("请输入有效的 HTTP(S) 请求 URL 或 localrequest");
+    }
+    url = parsed.href;
+    if (url.length > 512 || /[^\x21-\x7e]|["\\]/.test(url)) {
+      throw new Error("请输入有效的 HTTP(S) 请求 URL 或 localrequest");
+    }
+  }
+  const rawTime = source.RequestTime;
+  const seconds = raw === "localrequest" || rawTime == null || rawTime === "" ? 1800 : Number(rawTime);
+  if (!Number.isInteger(seconds) || seconds < 10 || seconds > 2147483647) {
+    throw new Error("请求间隔须为至少 10 秒的整数");
+  }
+  return { RequestUrlAddr: url, RequestTime: seconds };
+}
+
 export function normalizeStudioDesign(source, fallbackName) {
   if (!Array.isArray(source?.screens) || source.screens.length !== 5) throw new Error("需要包含五块屏的 TimesGate 工程");
   const text = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
@@ -151,9 +173,16 @@ export function normalizeStudioDesign(source, fallbackName) {
     name: text(source.name, 64) || text(fallbackName, 64) || "未命名表盘",
     description: text(studioDescription(source), 1000),
     screens: source.screens.map(normalizeScreen),
+    ...studioRequest(source),
   };
   if (typeof source.appPreview === "string" && previewPattern.test(source.appPreview)) design.appPreview = source.appPreview;
   return design;
+}
+
+export function studioDesignVisibleOn(design, deviceId) {
+  const bindings = Object.entries(design.deviceClocks ?? {}).filter(([, clockId]) =>
+    Number.isSafeInteger(Number(clockId)) && Number(clockId) > 0);
+  return bindings.length === 0 || bindings.some(([id]) => id === String(deviceId));
 }
 
 let database;
