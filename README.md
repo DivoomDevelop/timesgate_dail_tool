@@ -4,18 +4,18 @@ Create and edit five-screen watchfaces for Divoom TimesGate devices using bundle
 
 ## Downloads
 
-Choose a build of TimesGate Watchface Editor 0.1.3 (prerelease).
+Choose a build of TimesGate Watchface Editor 0.1.4 (prerelease).
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | [Download Windows installer (.exe)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.3/TimesGate-Watchface-Editor-0.1.3-win-x64-setup.exe) |
-| Windows x64 | [Download Windows portable app (.exe)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.3/TimesGate-Watchface-Editor-0.1.3-win-x64-portable.exe) |
-| macOS (Apple silicon) | [Download macOS Apple silicon installer (.dmg)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.3/TimesGate-Watchface-Editor-0.1.3-mac-arm64.dmg) |
-| macOS (Intel) | [Download macOS Intel installer (.dmg)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.3/TimesGate-Watchface-Editor-0.1.3-mac-x64.dmg) |
+| Windows x64 | [Download Windows installer (.exe)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.4/TimesGate-Watchface-Editor-0.1.4-win-x64-setup.exe) |
+| Windows x64 | [Download Windows portable app (.exe)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.4/TimesGate-Watchface-Editor-0.1.4-win-x64-portable.exe) |
+| macOS (Apple silicon) | [Download macOS Apple silicon installer (.dmg)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.4/TimesGate-Watchface-Editor-0.1.4-mac-arm64.dmg) |
+| macOS (Intel) | [Download macOS Intel installer (.dmg)](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.4/TimesGate-Watchface-Editor-0.1.4-mac-x64.dmg) |
 
 The Windows installer and portable app are unsigned. The macOS test builds use ad hoc signing and have no Apple notarization.
 
-[Release notes and all downloads](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/tag/desktop-test-v0.1.3) · [SHA-256 checksums](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.3/SHA256SUMS.txt)
+[Release notes and all downloads](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/tag/desktop-test-v0.1.4) · [SHA-256 checksums](https://github.com/DivoomDevelop/timesgate_dail_tool/releases/download/desktop-test-v0.1.4/SHA256SUMS.txt)
 
 ## Local development
 
