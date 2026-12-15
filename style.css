@@ -141,9 +141,40 @@ h2 { font-size: 16px; margin: 0 0 12px; }
   color: #bac6d3;
   font-size: 12px;
 }
+.layer-surface {
+  position: relative;
+  min-width: 0;
+  border: 1px solid transparent;
+  touch-action: none;
+  user-select: none;
+}
+.layer-selection {
+  position: absolute;
+  outline: 1px solid #51edcf;
+  box-shadow: 0 0 0 2px #0009;
+  cursor: move;
+  z-index: 1;
+}
+.layer-selection [data-handle] {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 9px;
+  height: 9px;
+  border: 1px solid #086456;
+  background: #fff;
+  border-radius: 2px;
+}
+.layer-selection [data-handle]:hover { background: #51edcf; }
+.layer-selection [data-handle*="w"] { left: min(0px, 50% - 10px); }
+.layer-selection [data-handle*="e"] { left: max(100%, 50% + 10px); }
+.layer-selection [data-handle*="n"] { top: min(0px, 50% - 10px); }
+.layer-selection [data-handle*="s"] { top: max(100%, 50% + 10px); }
 .screen canvas {
+  margin: -1px;
   display: block;
-  width: 100%;
+  width: calc(100% + 2px);
   aspect-ratio: 1;
   background: #090e16;
   border: 1px solid #637385;

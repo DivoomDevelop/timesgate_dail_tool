@@ -1,7 +1,7 @@
 {
   "name": "timesgate-watchface-editor",
   "productName": "TimesGate Watchface Editor",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Divoom TimesGate five-screen watchface editor",
   "author": "Divoom",
   "private": true,
@@ -15,6 +15,7 @@
   "scripts": {
     "desktop:start": "electron .",
     "desktop:make:win": "electron-builder --win nsis --x64 --publish never -c.electronDist=node_modules/electron/dist",
+    "desktop:make:win:all": "electron-builder --win nsis portable --x64 --publish never -c.electronDist=node_modules/electron/dist",
     "desktop:make:portable": "electron-builder --win portable --x64 --publish never -c.electronDist=node_modules/electron/dist",
     "desktop:make:mac": "electron-builder --mac dmg --publish never",
     "test": "node --test test-desktop-updates.cjs test-online-watchfaces.mjs"

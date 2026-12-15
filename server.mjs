@@ -936,7 +936,7 @@ function exportPackage(input) {
 }
 
 const apiRoutes = new Set([
-  "/api/lan-devices", "/api/device-designs", "/api/device-design",
+  "/api/lan-devices", "/api/device-designs", "/api/device-design", "/api/delete-watchface",
   "/api/probe", "/api/upload", "/api/export", "/api/select", "/api/select-state",
   "/api/uploads", "/api/review", "/api/share", "/api/online-clock", "/api/update-online",
   "/api/watchface-submission-state", "/api/submit-watchface",
@@ -971,6 +971,20 @@ export async function handleDesktopApi(request, route) {
     const device = await probe(input.ip);
     if (route === "/api/probe") return Response.json(device);
     if (device.deviceId !== input.deviceId) throw new Error("设备已变化，请重新连接设备");
+    if (route === "/api/delete-watchface") {
+      const { clockId, projectId } = input;
+      if (!isClockId(clockId) || !Number.isSafeInteger(device.deviceId) || device.deviceId <= 0) {
+        throw new Error("无效的表盘 ID");
+      }
+      const bound = findProjectBinding(device, projectId);
+      const owner = device.localClockList?.find(row => Number(row.ClockId) === clockId)?.ToolProjectId;
+      if (!projectId || (bound && Number(bound.ClockId) !== clockId) || (owner && owner !== projectId)) {
+        throw new Error("选中的设备或表盘已变更，请重新打开确认框");
+      }
+      const result = await cloudRequest("Channel/DelDeviceClockInfo", device, { ClockId: clockId });
+      if (result.ReturnCode !== 0 && result.ReturnCode !== "0") throw new Error("服务器未确认删除结果。");
+      return Response.json({ clockId });
+    }
     if (route === "/api/device-designs") return Response.json(await listDeviceDesigns(device));
     if (route === "/api/device-design") return Response.json(await downloadDeviceDesign(device, input.clockId, input.localOnly === true));
     if (route === "/api/uploads") return Response.json(await listUploadedWatchfaces(device));

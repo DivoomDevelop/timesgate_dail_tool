@@ -285,11 +285,86 @@ function canvas(width = size, height = size) {
   return node;
 }
 
+const selectionBox = element("span");
+selectionBox.className = "layer-selection";
+for (const direction of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+  const handle = element("span");
+  handle.dataset.handle = direction;
+  handle.style.cursor = direction + "-resize";
+  selectionBox.append(handle);
+}
+
+let drag;
+function bindLayerDrag(surface, picture, i) {
+  surface.onpointerdown = event => {
+    if (previewOnly || drag || event.button !== 0) return;
+    const rect = picture.getBoundingClientRect();
+    const scale = size / (rect.width - 2);
+    const layers = project.screens[i].layers;
+    if (!selectionBox.contains(event.target)) {
+      const px = (event.clientX - rect.left - 1) * scale;
+      const py = (event.clientY - rect.top - 1) * scale;
+      const hit = layers.findLastIndex(({ x, y, w, h }) => px >= x && px < x+w && py >= y && py < y+h);
+      if (hit < 0) return;
+      index = i;
+      selected = hit;
+      showPanels();
+      drawPreviews();
+    }
+    const item = layers[selected];
+    if (!item) return;
+    const font = fontById.get(item.fontId);
+    drag = {
+      item, start: { ...item }, scale, pointer: event.pointerId, handle: event.target.dataset.handle,
+      left: event.clientX, top: event.clientY,
+      minW: Math.max(watchfaceLayerMinWidth(item.type, font?.w), font?.w || 0),
+      minH: Math.max(8, font?.h || 0)
+    };
+    event.target.setPointerCapture(event.pointerId);
+  };
+  surface.onpointermove = event => {
+    if (drag?.pointer !== event.pointerId || previewOnly || i !== index ||
+        project.screens[i].layers[selected] !== drag.item) return;
+    const { item, start, scale, handle, minW, minH } = drag;
+    const { x, y, w, h } = start;
+    const dx = Math.round((event.clientX - drag.left) * scale);
+    const dy = Math.round((event.clientY - drag.top) * scale);
+    const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+    if (!handle) {
+      item.x = clamp(x + dx, 0, size - w);
+      item.y = clamp(y + dy, 0, size - h);
+    } else {
+      if (handle.includes("w")) {
+        item.x = clamp(x + dx, 0, x + w - minW);
+        item.w = x + w - item.x;
+      } else if (handle.includes("e")) item.w = clamp(w + dx, minW, size - x);
+      if (handle.includes("n")) {
+        item.y = clamp(y + dy, 0, y + h - minH);
+        item.h = y + h - item.y;
+      } else if (handle.includes("s")) item.h = clamp(h + dy, minH, size - y);
+    }
+    for (const input of document.querySelectorAll("#inspector [data-geometry]")) {
+      input.value = item[input.dataset.geometry];
+    }
+    drawPreviews();
+  };
+  surface.onpointerup = surface.onpointercancel = surface.onlostpointercapture = event => {
+    if (drag?.pointer !== event.pointerId) return;
+    const { item, start } = drag;
+    drag = null;
+    if (project.screens[i].layers.includes(item) && ["x","y","w","h"].some(key => item[key] !== start[key])) changed(true);
+  };
+}
+
 for (let i = 0; i < count; i++) {
   const screen = button("", () => setScreen(i), false);
   screen.className = "screen";
   const picture = canvas();
-  screen.append(picture, element("span", String(i + 1)));
+  const surface = element("span");
+  surface.className = "layer-surface";
+  surface.append(picture);
+  bindLayerDrag(surface, picture, i);
+  screen.append(surface, element("span", String(i + 1)));
   screen.setAttribute("aria-label", t("屏 {n}", { n: i + 1 }));
   byId("screen-preview").append(screen);
   previews.push(picture);
@@ -432,17 +507,21 @@ async function draw(node, screen, options) {
       ctx.fillRect(0, n, size, 1);
     }
   }
-  const item = screen.layers[options.selection];
-  if (item) {
-    ctx.strokeStyle = "#51edcf";
-    ctx.strokeRect(item.x + .5, item.y + .5, item.w - 1, item.h - 1);
-  }
 }
 
 let drawRevision = 0;
 let animationTimer;
 async function drawPreviews() {
   clearTimeout(animationTimer);
+  const item = !previewOnly && project.screens[index].layers[selected];
+  if (item) {
+    const surface = previews[index].parentElement;
+    if (selectionBox.parentElement !== surface) surface.append(selectionBox);
+    const percent = value => value / size * 100 + "%";
+    Object.assign(selectionBox.style, {
+      left: percent(item.x), top: percent(item.y), width: percent(item.w), height: percent(item.h)
+    });
+  } else selectionBox.remove();
   const revision = ++drawRevision;
   const animationTime = performance.now();
   const zoom = byId("zoom").value;
@@ -453,7 +532,6 @@ async function drawPreviews() {
       time: byId("simulation").value,
       usePreviewText: true,
       animationTime,
-      selection: !previewOnly && i === index ? selected : -1,
       grid: !previewOnly && i === index && byId("grid").checked,
     });
     return frame;
@@ -461,7 +539,7 @@ async function drawPreviews() {
   if (!frames || revision !== drawRevision) return;
   previews.forEach((target, i) => {
     target.style.width = zoom === "fit" ? "" : (size * Number(zoom) + 2) + "px";
-    target.parentElement.setAttribute("aria-pressed", !previewOnly && i === index);
+    target.closest(".screen").setAttribute("aria-pressed", !previewOnly && i === index);
     target.getContext("2d").drawImage(frames[i], 0, 0);
 
     const thumbnail = thumbnails[i];
@@ -784,6 +862,7 @@ function showPanels() {
       item[key] = value;
       changed(true);
     });
+    input.dataset.geometry = key;
     field(label, input, properties);
   }
   if (!imageElement) {
@@ -1156,11 +1235,16 @@ function displayProject(target) {
   drawPreviews();
 }
 
-function openProject(target) {
+function openProject(target, openButton) {
   if (!visibleDesigns().includes(target)) return;
+  if (openButton) {
+    const previous = byId("project-list").querySelector('button[aria-pressed="true"]');
+    if (previous) markProjectButton(previous, false);
+    markProjectButton(openButton, true);
+  }
   displayProject(target);
   showView("edit");
-  showProjectList();
+  if (!openButton) showProjectList();
   void save();
 }
 
@@ -1178,19 +1262,29 @@ function selectDesignDevice(id) {
 
 const pendingExports = new WeakSet();
 
+function markProjectButton(open, selected) {
+  open.setAttribute("aria-pressed", selected);
+  const cover = open.querySelector("canvas");
+  const name = open.querySelector("span");
+  if (selected) {
+    cover.id = "current-design-cover";
+    name.id = "current-design-name";
+  } else {
+    cover.removeAttribute("id");
+    name.removeAttribute("id");
+  }
+}
+
 function showProjectList(available = visibleDesigns()) {
   byId("project-list").replaceChildren(...available.map(design => {
     const card = element("div");
     card.className = "design-card";
-    const open = button("", () => openProject(design), design === project);
+    const open = button("", () => openProject(design, open));
     const cover = canvas(320, 64);
     cover.setAttribute("aria-hidden", "true");
     const name = element("span", design.name || t("未命名表盘"));
-    if (design === project) {
-      cover.id = "current-design-cover";
-      name.id = "current-design-name";
-    }
     open.append(cover, name);
+    markProjectButton(open, design === project);
     drawCover(cover, design).catch(() => undefined);
     const actions = element("div");
     actions.className = "section-actions";
@@ -1213,9 +1307,20 @@ function showProjectList(available = visibleDesigns()) {
       })),
       exportButton,
       button("删除", () => {
-        removableDesign = design;
-        byId("remove-design-message").textContent = t("删除电脑上的设计「{name}」？", { name: design.name || t("未命名表盘") });
-        byId("remove-design").showModal();
+        if (busy) return;
+        const clockId = Number(design.deviceClocks?.[designDeviceId] ?? 0);
+        if (Object.keys(design.deviceClocks || {}).length &&
+            (!device || String(device.deviceId) !== designDeviceId || !Number.isSafeInteger(clockId) || clockId <= 0)) {
+          byId("status").textContent = t("请先连接此表盘绑定的设备。");
+          return;
+        }
+        removableDesign = { design, current: device, clockId };
+        byId("remove-design-title").textContent = t(clockId ? "删除" : "删除本地设计");
+        byId("remove-design-message").textContent = t(clockId
+          ? "确定删除设备 {deviceId} 的表盘「{name}」（#{clockId}）和电脑上的设计吗？删除后无法恢复。"
+          : "确定删除电脑上的设计「{name}」吗？删除后无法恢复。",
+          { name: design.name || t("未命名表盘"), deviceId: device?.deviceId, clockId });
+        removeDialog.showModal();
       }),
     );
     card.append(open, actions);
@@ -1267,15 +1372,49 @@ byId("new-project").onclick = () => promptDesignName("新建表盘", "", name =>
 });
 
 let removableDesign;
-byId("confirm-remove-design").onclick = () => {
-  const removed = removableDesign;
-  if (!visibleDesigns().includes(removed)) return;
-  preserveUploadBindings(removed);
-  designs = designs.filter(design => design !== removed);
-  byId("remove-design").close();
-  refreshDesignSelection();
+const removeDialog = byId("remove-design");
+const confirmRemove = byId("confirm-remove-design");
+removeDialog.oncancel = event => { if (confirmRemove.disabled) event.preventDefault(); };
+confirmRemove.onclick = async () => {
+  if (busy || !removeDialog.open) return;
+  const { design, current, clockId } = removableDesign;
+  if (!visibleDesigns().includes(design) || current !== device ||
+      Number(design.deviceClocks?.[designDeviceId] ?? 0) !== clockId) {
+    removeDialog.close();
+    byId("status").textContent = t("选中的设备或表盘已变更，请重新打开确认框");
+    return;
+  }
+  busy = true;
+  confirmRemove.disabled = removeDialog.querySelector("[data-close]").disabled = true;
   showDevice();
-  void save();
+  byId("status").textContent = "";
+  try {
+    if (clockId) {
+      const { ip, deviceId } = current;
+      const result = await api("/api/delete-watchface", { ip, deviceId, projectId: design.id, clockId });
+      if (result.clockId !== clockId) throw new Error("服务器未确认删除结果。");
+      if (syncingDevice === current) deletedDuringSync.add(clockId);
+      delete uploadHistory[deviceId + ":" + clockId];
+      try { localStorage.setItem(uploadsKey, JSON.stringify(uploadHistory)); }
+      catch { byId("status").textContent = t("保存失败，存储空间不足"); }
+    }
+    preserveUploadBindings(design, clockId);
+    const position = designs.indexOf(design);
+    designs.splice(position, 1);
+    if (!await save()) {
+      designs.splice(position, 0, design);
+      byId("status").textContent = t("保存失败，存储空间不足");
+      return;
+    }
+    refreshDesignSelection();
+  } catch (error) {
+    byId("status").textContent = t("删除失败，已保留设计。{error}", { error: t(error.message) });
+  } finally {
+    removeDialog.close();
+    busy = false;
+    confirmRemove.disabled = removeDialog.querySelector("[data-close]").disabled = false;
+    showDevice();
+  }
 };
 
 async function importDesign(file) {
@@ -1426,8 +1565,9 @@ function rememberUpload(record) {
   catch { byId("status").textContent = "本机存储已满，上传记录未能保存"; }
 }
 
-function preserveUploadBindings(design) {
+function preserveUploadBindings(design, removedClockId) {
   for (const record of localUploadRecords().values()) {
+    if (record.deviceId === designDeviceId && record.clockId === removedClockId) continue;
     if (record.projectId === design.id) rememberUpload(record);
   }
 }
@@ -1823,15 +1963,19 @@ function showDevice() {
   show.disabled = !available;
 }
 
+const deletedDuringSync = new Set();
+
 async function syncDeviceDesigns(current) {
   if (syncingDevice === current) return;
   syncingDevice = current;
+  deletedDuringSync.clear();
   deviceStatus.textContent = t("正在同步设备表盘…");
   deviceStatus.title = "";
   const args = { ip: current.ip, deviceId: current.deviceId };
   let imported = 0;
   let bound = false;
   const hasDesign = ({ clockId, projectId }) => {
+    if (deletedDuringSync.has(clockId)) return true;
     const known = designs.find(design => Number(design.deviceClocks?.[current.deviceId]) === clockId ||
       (projectId && design.id === projectId));
     if (!known) return false;

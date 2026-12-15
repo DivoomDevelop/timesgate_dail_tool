@@ -133,7 +133,7 @@ function mockDevice(t, {
   status = 3, cloudChildren = childIds, returnedClockId = clockId, returnedChildIds = childIds,
   reviewFails = false, listFails = false, wrongOwner = false, protocol = 4,
   newProject = false, uploadFails = false, discardReviewNote = false,
-  omitCloudMetadata = false,
+  omitCloudMetadata = false, deleteCode = 0,
 } = {}) {
   const attempts = { localWrites: 0, files: 0, cloudWrites: [], readReview: [], readLinks: 0 };
   const uploadedFiles = new Map();
@@ -182,6 +182,11 @@ function mockDevice(t, {
     }
     const body = JSON.parse(init.body);
     assert.equal(body.DeviceId, deviceId);
+    if (url.pathname === "/Channel/DelDeviceClockInfo") {
+      assert.equal(init.method, "POST");
+      attempts.cloudWrites.push(body);
+      return Response.json({ ReturnCode: deleteCode });
+    }
     if (url.pathname === "/Channel/GetDeviceClockInfo") {
       const list = [...rows.values()];
       const withoutMetadata = ({ GetRawDataUrl, RequestTime, Desc, UpdateTime, ...row }) => row;
@@ -214,6 +219,23 @@ function mockDevice(t, {
 }
 
 const update = { packet, appPreview, expectedRevision: 700, expectedPublic: true, messageInfo: "  调整了五屏布局  " };
+
+test("delete sends only the selected five-screen parent clock", async t => {
+  const attempts = mockDevice(t);
+  for (const id of [-1, 0, [clockId], childIds[0]]) {
+    assert.equal((await call("/api/delete-watchface", { clockId: id })).status, 400);
+  }
+  assert.equal((await call("/api/delete-watchface", { deviceId: deviceId + 1 })).status, 400);
+  assert.equal((await call("/api/delete-watchface")).status, 200);
+  assert.equal(attempts.localWrites, 0);
+  assert.deepEqual(attempts.cloudWrites.map(row => [row.Command, row.DeviceId, row.ClockId]),
+    [["Channel/DelDeviceClockInfo", deviceId, clockId]]);
+});
+
+test("delete reports an unconfirmed server response", async t => {
+  mockDevice(t, { deleteCode: null });
+  assert.equal((await call("/api/delete-watchface")).status, 400);
+});
 
 test("the request address and interval travel with the five-screen upload and the private copy", async t => {
   const attempts = mockDevice(t, { protocol: 8, newProject: true });
