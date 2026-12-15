@@ -1,6 +1,6 @@
 import {
   anykaAnimationFrameLimit, decodeAnykaJpeg, validAnykaFrameDelay, watchfaceElementIds, watchfaceImageElementIds,
-  watchfaceLayerMinWidth,
+  watchfaceLayerLabel, watchfaceLayerMinWidth, watchfacePositionIssue,
 } from "./timesgate-format.mjs";
 
 const maxImportBytes = 12 * 1024 * 1024;
@@ -91,14 +91,16 @@ function normalizeScreen(source, index) {
     screen.image = frames[0];
     delete screen.preset;
   }
-  for (const layer of source.layers) {
-    if (!layer) throw new Error("屏 " + (index + 1) + " 的元素数据无效");
+  for (const [layerIndex, layer] of source.layers.entries()) {
+    const label = watchfaceLayerLabel(index, layerIndex, layer?.type);
+    if (!layer) throw new Error(label + " · 元素数据无效");
     const { type, x, y, w, h, color, fontId } = layer;
     if (!watchfaceElementIds.has(type) || ![x, y, w, h].every(Number.isInteger) ||
-        x < 0 || y < 0 || w < watchfaceLayerMinWidth(type) || h < 8 || x + w > 128 || y + h > 128 ||
-        !colorPattern.test(color)) {
-      throw new Error("屏 " + (index + 1) + " 的元素类型、位置或字色无效");
+        w < watchfaceLayerMinWidth(type) || h < 8 || !colorPattern.test(color)) {
+      throw new Error(label + " · 元素类型、尺寸、位置或字色无效");
     }
+    const issue = watchfacePositionIssue(x, y, w, h);
+    if (issue) throw new Error(label + " · " + issue);
     const normalized = { type, x, y, w, h, color };
     if (Number.isInteger(fontId) && fontId > 0 && fontId <= 65535) normalized.fontId = fontId;
     if (typeof layer.itemId === "string" && layer.itemId.trim()) normalized.itemId = layer.itemId.trim().slice(0, 64);
@@ -112,13 +114,13 @@ function normalizeScreen(source, index) {
       const { delay, frames } = layer.media ?? {};
       if (!watchfaceImageElementIds.has(type) || !validAnykaFrameDelay(delay) || !Array.isArray(frames) ||
           frames.length < 1 || frames.length > anykaAnimationFrameLimit || !frames.every(decodeAnykaJpeg)) {
-        throw new Error("显示元素的图像素材无效");
+        throw new Error(label + " · 显示元素的图像素材无效");
       }
       normalized.media = { delay, frames };
       if (layer.media.width !== undefined || layer.media.height !== undefined) {
         const { width, height } = layer.media;
         if (![width, height].every(value => Number.isInteger(value) && value >= 8 && value <= 128)) {
-          throw new Error("显示元素的图像素材无效");
+          throw new Error(label + " · 显示元素的图像素材无效");
         }
         Object.assign(normalized.media, { width, height });
       }
@@ -179,9 +181,23 @@ export function normalizeStudioDesign(source, fallbackName) {
   return design;
 }
 
-export function studioDesignVisibleOn(design, deviceId) {
-  const bindings = Object.entries(design.deviceClocks ?? {}).filter(([, clockId]) =>
+function studioBindings(design) {
+  return Object.entries(design.deviceClocks ?? {}).filter(([, clockId]) =>
     Number.isSafeInteger(Number(clockId)) && Number(clockId) > 0);
+}
+
+// ToolProjectId is part of the device protocol. Retain it on each device
+// but give previously shared projects independent screens and edits.
+export function splitStudioBindings(design) {
+  const bindings = studioBindings(design);
+  if (bindings.length < 2) return [design];
+  return bindings.map(([deviceId, clockId]) => ({
+    ...structuredClone(design), deviceClocks: { [deviceId]: Number(clockId) }
+  }));
+}
+
+export function studioDesignVisibleOn(design, deviceId) {
+  const bindings = studioBindings(design);
   return bindings.length === 0 || bindings.some(([id]) => id === String(deviceId));
 }
 

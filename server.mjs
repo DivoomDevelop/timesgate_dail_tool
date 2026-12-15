@@ -2,9 +2,9 @@ import { deflateRawSync, crc32 } from "node:zlib";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
-  anykaBackgroundAssetLimit, anykaBackgroundLimit, anykaScreenSize, fitWatchfaceFont, isAnykaBackground,
+  anykaBackgroundAssetLimit, anykaBackgroundLimit, fitWatchfaceFont, isAnykaBackground,
   lanWatchfaceElementIds, packAnykaBackgroundAsset, readAnykaBackgroundAsset, supportsWatchfaceFont,
-  watchfaceElementIds, watchfaceImageElementIds,
+  watchfaceElementIds, watchfaceImageElementIds, watchfaceLayerLabel, watchfacePositionIssue,
 } from "./timesgate-format.mjs";
 import { isStudioCover, normalizeStudioDesign, studioCoverHeight, studioCoverWidth, studioRequest } from "./studio-library.mjs";
 const factoryFonts = new Map(JSON.parse(await readFile(new URL("./fonts/catalog.json", import.meta.url), "utf8"))
@@ -515,29 +515,31 @@ function decodePacket(encoded) {
       const type = extended ? data.readUInt16BE(offset) : data[offset];
       const geometry = offset + (extended ? 2 : 1);
       const [x,y,w,h,r,g,b] = data.subarray(geometry, geometry + 7);
-      if (!(extended ? watchfaceElementIds : lanWatchfaceElementIds).has(type) ||
-          w < 8 || h < 8 || x + w > anykaScreenSize || y + h > anykaScreenSize) {
-        throw new Error("屏 " + (i + 1) + " 图层坐标或类型无效");
+      const label = watchfaceLayerLabel(i, j, type);
+      if (!(extended ? watchfaceElementIds : lanWatchfaceElementIds).has(type) || w < 8 || h < 8) {
+        throw new Error(label + " · 图层尺寸或类型无效");
       }
+      const issue = watchfacePositionIssue(x, y, w, h);
+      if (issue) throw new Error(label + " · " + issue);
       const color = Buffer.from([r,g,b]).toString("hex");
       const selected = itemBytes > 8 ? data.readUInt16BE(geometry + 7) : 0;
       const align = styled ? data[offset + 11] : 3;
       const spacing = styled ? data.readInt8(offset + 12) : 1;
       const background = styled ? data.subarray(offset + 13, offset + 16).toString("hex") : "000000";
-      if (![3, 4, 5].includes(align) || spacing < -20) throw new Error("表盘元素的对齐方式或间距无效");
+      if (![3, 4, 5].includes(align) || spacing < -20) throw new Error(label + " · 表盘元素的对齐方式或间距无效");
       const mediaSize = extended ? data.readUInt32BE(offset + itemBytes - 4) : 0;
       const needsImage = extended && watchfaceImageElementIds.has(type);
       const fontId = needsImage ? 0 : selected || fitWatchfaceFont(type, w, h)?.id;
       if (needsImage ? selected !== 0 : !fontId || (selected && !supportsWatchfaceFont(factoryFonts.get(selected), type, w, h))) {
-        throw new Error("屏 " + (i + 1) + " 字体与图层框或字符不兼容");
+        throw new Error(label + " · 字体与图层框或字符不兼容");
       }
       offset += itemBytes;
       if (!!mediaSize !== needsImage || mediaSize > anykaBackgroundAssetLimit || mediaSize > data.length - offset) {
-        throw new Error("显示元素的图像素材无效");
+        throw new Error(label + " · 显示元素的图像素材无效");
       }
       if (mediaSize) {
         const elementAsset = data.subarray(offset, offset + mediaSize);
-        if (!readAnykaBackgroundAsset(elementAsset)) throw new Error("显示元素的图像素材无效");
+        if (!readAnykaBackgroundAsset(elementAsset)) throw new Error(label + " · 显示元素的图像素材无效");
         itemAssets.set(j, elementAsset);
         offset += mediaSize;
       }

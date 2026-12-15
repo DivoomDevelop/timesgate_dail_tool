@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handleDesktopApi } from "./server.mjs";
 import { packAnykaBackgroundAsset, readAnykaBackgroundAsset, selectableWatchfaceElementIds, watchfaceElementGroups, watchfaceElementIds, watchfaceImageElementIds } from "./timesgate-format.mjs";
-import { normalizeStudioDesign, readStudioDesign, studioDesignVisibleOn } from "./studio-library.mjs";
+import { normalizeStudioDesign, readStudioDesign, splitStudioBindings, studioDesignVisibleOn } from "./studio-library.mjs";
 import { studioLanguages } from "./studio-i18n.mjs";
 import { elementImageRules, elementUsage, gifFrameIndexes } from "./element-usage.mjs";
 
@@ -30,6 +30,16 @@ cover.writeUInt32LE(10, 16);
 cover.writeUIntLE(1449, 24, 3);
 cover.writeUIntLE(265, 27, 3);
 const appPreview = "data:image/webp;base64," + cover.toString("base64");
+
+test("old multi-device projects keep the firmware ID and independent content", () => {
+  const [a, b] = splitStudioBindings({ id: projectId, screens: [{ layers: [] }], deviceClocks: { 11: 300, 22: 400 } });
+  assert.equal(a.id, b.id);
+  a.screens[0].layers.push({ type: 2 });
+  assert.deepEqual(b.screens[0].layers, []);
+  assert.equal(studioDesignVisibleOn(a, 22), false);
+  assert.equal(studioDesignVisibleOn(b, 11), false);
+  assert.equal(studioDesignVisibleOn(b, 22), true);
+});
 
 test("only drafts and designs bound to the selected device are visible", () => {
   const otherDevice = 310000001;
@@ -94,6 +104,32 @@ test("the GIF transcoder keeps indexed image groups in order when reducing frame
   assert.deepEqual(gifFrameIndexes(45, 30, 181).slice(0, 2), [0, 2]);
   assert.equal(gifFrameIndexes(45, 30, 181).length, 21);
   assert.deepEqual(gifFrameIndexes(32, 30, 182), [0, 1]);
+});
+
+test("position warnings identify the screen and zero-based row and allow flush edges", async () => {
+  const screens = Array.from({ length: 5 }, () => ({ bg: "#101629", layers: [] }));
+  const layer = { type: 2, x: 88, y: 77, w: 40, h: 51, color: "#ffffff" };
+  screens[2].layers.push(layer, { ...layer });
+  const project = { name: "Bounds", screens };
+  assert.doesNotThrow(() => normalizeStudioDesign(project));
+  const second = screens[2].layers[1];
+  second.y++;
+  const warning = /屏 3 · #1 · 分钟 · Y 78 → 77 px · 超出范围 1 px/;
+  assert.throws(() => normalizeStudioDesign(project), warning);
+  second.y--;
+  second.x = -1;
+  assert.throws(() => normalizeStudioDesign(project), /#1 · 分钟 · X -1 → 0 px/);
+  second.x = 0;
+  second.w = 129;
+  assert.throws(() => normalizeStudioDesign(project), /#1 · 分钟 · 宽度 129 px 超过画布 128 px/);
+  second.w = 40;
+
+  const header = Buffer.from(screenHeader);
+  header[4] = 2;
+  const bytes = y => Buffer.from([2, 88, y, 40, 51, 255, 255, 255, 0, 0]);
+  const invalid = Buffer.concat([Buffer.from("TGW2"), screen, screen, header, bytes(77), bytes(78), jpeg, screen, screen]);
+  const result = await call("/api/export", { project, packet: invalid.toString("base64") });
+  assert.match(result.body.error, warning);
 });
 
 test("a draft project ZIP preserves external requests and image slots awaiting a file", async () => {

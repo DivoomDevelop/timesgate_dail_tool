@@ -303,7 +303,26 @@ for (const { label, items } of anykaElements) {
 export const watchfaceElementGroups = [...categorizedElements].map(([label, items]) => ({
   label, items: items.sort(([first], [second]) => first - second),
 }));
-export const watchfaceElementIds = new Set(watchfaceElementGroups.flatMap(group => group.items.map(([id]) => id)));
+const elementNames = new Map(watchfaceElementGroups.flatMap(group => group.items.map(([id, name]) => [id, name])));
+export const watchfaceElementIds = new Set(elementNames.keys());
+
+export function watchfaceLayerLabel(screen, index, type, screenName = "屏 " + (screen + 1), name = elementNames.get(type)) {
+  return `${screenName} · #${index}` + (name ? " · " + name : "");
+}
+
+export function watchfacePositionIssue(x, y, w, h) {
+  const issues = [];
+  for (const [axis, position, span] of [["X", x, w], ["Y", y, h]]) {
+    const max = anykaScreenSize - span;
+    if (max < 0) {
+      issues.push(`${axis === "X" ? "宽度" : "高度"} ${span} px 超过画布 ${anykaScreenSize} px`);
+      continue;
+    }
+    const target = Math.max(0, Math.min(max, position));
+    if (position !== target) issues.push(`${axis} ${position} → ${target} px · 超出范围 ${Math.abs(position - target)} px (0–${max})`);
+  }
+  return issues.join(" · ");
+}
 
 // Elements available in the picker, including the text slots used by external requests.
 export const selectableWatchfaceElementIds = new Set([

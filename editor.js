@@ -1,11 +1,11 @@
 import {
   anykaAnimationFrameLimit, anykaScreenSize, decodeAnykaJpeg, fitWatchfaceFont, hasCustomTextSettings, isAnykaBackground,
   lanWatchfaceElementIds, packAnykaBackgroundAsset, readAnykaBackgroundAsset, supportsWatchfaceFont, unsupportedLanElements,
-  selectableWatchfaceElementIds, watchfaceElementGroups, watchfaceImageElementIds, watchfaceLayerMinWidth,
+  selectableWatchfaceElementIds, watchfaceElementGroups, watchfaceImageElementIds, watchfaceLayerLabel, watchfaceLayerMinWidth,
 } from "./timesgate-format.mjs";
 import {
   isStudioCover, normalizeStudioDesign, readStudioDesign, readStudioDesigns, readStudioTemplates,
-  saveStudioDesigns, saveStudioTemplates, studioCoverWidth, studioCoverHeight, studioDescription, studioDesignVisibleOn, studioRequest,
+  saveStudioDesigns, saveStudioTemplates, studioCoverWidth, studioCoverHeight, studioDescription, splitStudioBindings, studioDesignVisibleOn, studioRequest,
 } from "./studio-library.mjs";
 import { studioLanguages, translateStudio } from "./studio-i18n.mjs";
 import { elementUsage, gifFrameIndexes } from "./element-usage.mjs";
@@ -147,10 +147,11 @@ let designs = await readStudioDesigns().catch(() => {
   designStoreAvailable = false;
   return undefined;
 }) ?? stored("timesgate-designs-v1", undefined) ?? [createProject(true)];
+designs = designs.flatMap(splitStudioBindings);
 const uploadHistory = stored(uploadsKey, {});
 let lanDevices = new Map();
 let device;
-let designDeviceId = String(stored(selectedDeviceKey, ""));
+let designDeviceId = "";
 let connecting = false;
 let refreshingDevices = false;
 let syncingDevice;
@@ -197,6 +198,7 @@ function preferredDesign(available) {
 
 let project = preferredDesign(visibleDesigns());
 let selected = project.screens[index].layers.length ? 0 : -1;
+let listSelectedLayer = null;
 
 async function save() {
   clearTimeout(saveTimer);
@@ -294,6 +296,22 @@ for (const direction of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
   selectionBox.append(handle);
 }
 
+function hitLayer(layers, px, py) {
+  // Prefer a manual list choice, then the smallest box, breaking ties in paint order.
+  let hit = -1;
+  let minArea = Infinity;
+  for (const [i, layer] of layers.entries()) {
+    const { x, y, w, h } = layer;
+    if (px < x || px >= x + w || py < y || py >= y + h) continue;
+    if (layer === listSelectedLayer) return i;
+    if (w * h <= minArea) {
+      hit = i;
+      minArea = w * h;
+    }
+  }
+  return hit;
+}
+
 let drag;
 function bindLayerDrag(surface, picture, i) {
   surface.onpointerdown = event => {
@@ -301,15 +319,17 @@ function bindLayerDrag(surface, picture, i) {
     const rect = picture.getBoundingClientRect();
     const scale = size / (rect.width - 2);
     const layers = project.screens[i].layers;
-    if (!selectionBox.contains(event.target)) {
+    if (!event.target.dataset.handle) {
       const px = (event.clientX - rect.left - 1) * scale;
       const py = (event.clientY - rect.top - 1) * scale;
-      const hit = layers.findLastIndex(({ x, y, w, h }) => px >= x && px < x+w && py >= y && py < y+h);
+      const hit = hitLayer(layers, px, py);
       if (hit < 0) return;
-      index = i;
-      selected = hit;
-      showPanels();
-      drawPreviews();
+      if (i !== index || selected !== hit) {
+        index = i;
+        selected = hit;
+        showPanels();
+        drawPreviews();
+      }
     }
     const item = layers[selected];
     if (!item) return;
@@ -659,12 +679,14 @@ function elementPalette(label, color, apply, disabled = false) {
 
 function showPanels() {
   const screen = project.screens[index];
+  if (screen.layers[selected] !== listSelectedLayer) listSelectedLayer = null;
   thumbnails.forEach((thumbnail, i) => thumbnail.parentElement.setAttribute("aria-pressed", i === index));
   const layers = screen.layers.map((item, i) => {
     item.itemId ||= nextItemId(screen.layers);
     const definition = elementsById.get(item.type);
     const row = button("", () => {
       selected = i;
+      listSelectedLayer = item;
       showPanels();
       drawPreviews();
     }, selected === i);
@@ -1323,7 +1345,14 @@ function showProjectList(available = visibleDesigns()) {
         removeDialog.showModal();
       }),
     );
-    card.append(open, actions);
+    card.append(open);
+    const clockId = Number(design.deviceClocks?.[designDeviceId]);
+    if (clockId > 0) card.append(button("审核记录", () => {
+      if (busy || !device || !visibleDesigns().includes(design) || designClockId(device, design, true) !== clockId) return;
+      if (design !== project) openProject(design);
+      void openReview({ clockId }, device);
+    }));
+    card.append(actions);
     return card;
   }));
 }
@@ -1580,14 +1609,14 @@ function revisionText(value) {
 }
 
 function renderUploads(onlineById = new Map(), onDeviceById = null, current = device) {
-  const records = [...localUploadRecords().values()].filter(record => !current ||
-    record.deviceId === String(current.deviceId));
+  const records = [...localUploadRecords().values()].filter(record => current &&
+    String(record.deviceId) === String(current.deviceId));
   const merged = new Map(records.map(record => [record.deviceId + ":" + record.clockId, record]));
   for (const [entries, flag] of [[onDeviceById, "onDevice"], [onlineById, "online"]]) {
     for (const entry of entries?.values() ?? []) {
       const deviceId = String(current.deviceId);
       const key = deviceId + ":" + entry.clockId;
-      const design = designs.find(item => item.id === entry.projectId);
+      const design = designs.find(item => item.id === entry.projectId && studioDesignVisibleOn(item, deviceId));
       const saved = merged.get(key);
       merged.set(key, {
         ...saved, ...entry, deviceId,
@@ -1668,10 +1697,11 @@ async function refreshUploads() {
 byId("refresh-uploads").onclick = refreshUploads;
 
 function designClockId(current, design, includeOnline = false) {
-  if (!current) return 0;
+  if (!current || !studioDesignVisibleOn(design, current.deviceId)) return 0;
   const found = Number(current.localClockList?.find(row => row?.ToolProjectId === design.id)?.ClockId);
   const known = Number(design.deviceClocks?.[current.deviceId]);
-  return found > 0 ? found : (includeOnline || current.localClockList === null) && known > 0 ? known : 0;
+  if (includeOnline && known > 0) return known;
+  return found > 0 ? found : current.localClockList === null && known > 0 ? known : 0;
 }
 
 const submissionDialog = byId("device-submission");
@@ -1850,7 +1880,9 @@ async function openReview(record, current) {
   const list = byId("review-list");
   const resubmit = byId("review-resubmit");
   const token = ++reviewToken;
-  const isCurrent = () => dialog.open && device === current && token === reviewToken;
+  const target = view === "edit" ? project : null;
+  const isCurrent = () => dialog.open && device === current && token === reviewToken &&
+    (!target || (target === project && designClockId(current, target, true) === record.clockId));
   byId("review-target").textContent = t("表盘 #{id}", { id: record.clockId }) + " · " + t("设备") + " " + current.deviceId;
   refresh.onclick = () => openReview(record, current);
   resubmit.hidden = view !== "edit" || current.protocol < 4 || designClockId(current, project) !== record.clockId;
@@ -1952,7 +1984,7 @@ function showDevice() {
   deviceSelect.disabled = busy || connecting || refreshingDevices || !lanDevices.size;
   refreshDevicesButton.disabled = busy || connecting || refreshingDevices;
   const editing = view === "edit";
-  const available = editing && !busy && !connecting && !!device?.supported && designs.includes(project);
+  const available = editing && !busy && !connecting && !!device?.supported && visibleDesigns().includes(project);
   const bound = designClockId(device, project);
   const visible = designClockId(device, project, true);
   byId("create-on-device").disabled = !available || !!bound;
@@ -1977,7 +2009,7 @@ async function syncDeviceDesigns(current) {
   const hasDesign = ({ clockId, projectId }) => {
     if (deletedDuringSync.has(clockId)) return true;
     const known = designs.find(design => Number(design.deviceClocks?.[current.deviceId]) === clockId ||
-      (projectId && design.id === projectId));
+      (projectId && design.id === projectId && studioDesignVisibleOn(design, current.deviceId)));
     if (!known) return false;
     if (Number(known.deviceClocks?.[current.deviceId]) !== clockId) {
       (known.deviceClocks ??= {})[current.deviceId] = clockId;
@@ -2040,7 +2072,7 @@ async function selectLanDevice(id) {
   device = undefined;
   deviceStatus.title = "";
   connecting = !!row;
-  selectDesignDevice(row ? id : "");
+  selectDesignDevice("");
   refreshDeviceView();
   if (row) {
     deviceStatus.textContent = t("正在连接 {ip}", { ip: row.ip });
@@ -2048,6 +2080,7 @@ async function selectLanDevice(id) {
       const current = await api("/api/probe", { ip: row.ip });
       if (Number(current.deviceId) !== row.deviceId) throw new Error("设备已变化，请重新连接设备");
       device = current;
+      selectDesignDevice(id);
     } catch (error) {
       deviceSelect.value = "";
       selectDesignDevice("");
@@ -2140,9 +2173,13 @@ function encodeBase64(bytes) {
   return btoa(text);
 }
 
+function layerLabel(screen, index, type) {
+  return watchfaceLayerLabel(screen, index, type, t("屏 {n}", { n: screen + 1 }), elementsById.get(type)?.name);
+}
+
 function missingLayerImages(design) {
-  return [...new Set(design.screens.flatMap(screen => screen.layers
-    .filter(item => watchfaceImageElementIds.has(item.type) && !item.media).map(item => item.type)))];
+  return design.screens.flatMap((screen, i) => screen.layers.flatMap((item, j) =>
+    watchfaceImageElementIds.has(item.type) && !item.media ? [layerLabel(i, j, item.type)] : []));
 }
 
 function checkSubmissionElements(design, protocol) {
@@ -2154,8 +2191,7 @@ function checkSubmissionElements(design, protocol) {
   }
   const missing = missingLayerImages(design);
   if (missing.length) {
-    const list = missing.map(id => elementsById.get(id)?.name ?? String(id)).join("、");
-    throw new Error(t("请为这些图像元素选择文件：{items}", { items: list }));
+    throw new Error(t("请为这些图像元素选择文件：{items}", { items: missing.join("、") }));
   }
 }
 
@@ -2257,13 +2293,13 @@ async function packetFor(snapshot) {
     new DataView(head.buffer).setUint32(0, bytes.length);
     head[4] = screen.layers.length;
     chunks.push(head);
-    for (const item of screen.layers) {
+    for (const [j, item] of screen.layers.entries()) {
       const rgb = Number.parseInt(item.color.slice(1), 16);
       const fields = [...(extended ? [item.type >> 8] : []),item.type,item.x,item.y,item.w,item.h,rgb >> 16,rgb >> 8,rgb];
       if (explicit) {
         const fontId = item.fontId || 0;
         if (fontId && !supportsWatchfaceFont(fontById.get(fontId), item.type, item.w, item.h)) {
-          throw new Error("屏 " + (i + 1) + " 字体与内容或图层框不兼容");
+          throw new Error(layerLabel(i, j, item.type) + " · 字体与内容或图层框不兼容");
         }
         fields.push(fontId >> 8, fontId);
       }
@@ -2346,7 +2382,7 @@ async function exportDesign(design, message) {
 }
 
 async function rememberDesignUpload(result, snapshot, selectedDevice, configHash) {
-  const design = designs.find(item => item.id === snapshot.id);
+  const design = designs.find(item => item.id === snapshot.id && studioDesignVisibleOn(item, selectedDevice.deviceId));
   if (selectedDevice.localClockList) {
     selectedDevice.localClockList = selectedDevice.localClockList.filter(row => row?.ToolProjectId !== snapshot.id &&
       Number(row?.ClockId) !== result.clockId);
